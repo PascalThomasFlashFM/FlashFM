@@ -273,16 +273,15 @@ def _find_col(header_row, keywords):
 
 
 def validate_and_register_winner(candidate, nom_jeu, sh, banned_rows,
-                                  col_inserted, bypass_6months=False):
+                                  col_inserted, bypass_6months=False,
+                                  dry_run=False):
     """
-    Vérifie l'éligibilité ET enregistre le gagnant dans 'liste des gagnants'.
+    Vérifie l'éligibilité ET (si dry_run=False) enregistre dans 'liste des gagnants'.
     Retourne (valide: bool, raison: str).
 
     col_inserted   : liste à un élément [bool] partagée entre les appels.
-    bypass_6months : si True, la restriction 6 mois est ignorée (le gagnant
-                     est quand même enregistré dans l'historique).
-    La colonne F n'est insérée qu'une seule fois (premier gagnant validé) ;
-    les gagnants suivants réutilisent cette même colonne.
+    bypass_6months : si True, la restriction 6 mois est ignorée.
+    dry_run        : si True, vérifie seulement, sans écrire dans Google Sheets.
     Vérifie nom+prénom ET téléphone contre les bannis et l'historique.
     """
     nom        = normalize(candidate['nom'])
@@ -334,18 +333,19 @@ def validate_and_register_winner(candidate, nom_jeu, sh, banned_rows,
     six_months_ago = today - timedelta(days=183)
 
     if winner_row_1idx is None:
-        # Nouveau gagnant : on ajoute une ligne
+        # Nouveau gagnant
         first_empty = len(all_vals) + 1
         for i in range(3, len(all_vals)):
             if not any(c.strip() for c in all_vals[i]):
                 first_empty = i + 1
                 break
-        ws.update(
-            values=[[candidate['nom'], candidate['prenom'],
-                     candidate.get('ville', ''), candidate['email'],
-                     format_phone(candidate['phone'])]],
-            range_name=f"A{first_empty}:E{first_empty}"
-        )
+        if not dry_run:
+            ws.update(
+                values=[[candidate['nom'], candidate['prenom'],
+                         candidate.get('ville', ''), candidate['email'],
+                         format_phone(candidate['phone'])]],
+                range_name=f"A{first_empty}:E{first_empty}"
+            )
         winner_row_1idx = first_empty
         reason = "OK"
     else:
@@ -373,7 +373,75 @@ def validate_and_register_winner(candidate, nom_jeu, sh, banned_rows,
                   f"plus de 6 mois){suffix}") if last_all else \
                  f"OK (déjà gagnant, sans date récente){suffix}"
 
-    # ── Colonne F : insérée une seule fois pour le tirage ──
+    # ── Colonne F : insérée une seule fois pour le tirage ──────────────────
+    # (ignoré en mode dry_run — l'écriture est différée à l'export)
+    if not dry_run:
+        if not col_inserted[0]:
+            sh.batch_update({"requests": [{"insertDimension": {
+                "range": {"sheetId": ws.id, "dimension": "COLUMNS",
+                          "startIndex": 5, "endIndex": 6},
+                "inheritFromBefore": False
+            }}]})
+            MOIS_FR = ["janvier","février","mars","avril","mai","juin",
+                       "juillet","août","septembre","octobre","novembre","décembre"]
+            mois_an = f"{MOIS_FR[today.month - 1]} {today.year}"
+            ws.update(values=[[f"{nom_jeu} {mois_an}"]], range_name="F3")
+            col_inserted[0] = True
+        ws.update(values=[[today.strftime("%d/%m/%Y")]], range_name=f"F{winner_row_1idx}")
+
+    return True, reason
+
+
+def register_winner_in_history(sh, candidate, nom_jeu, col_inserted):
+    """
+    Enregistre un gagnant dans 'liste des gagnants' (sans vérification d'éligibilité).
+    Appelé à l'export, après le tirage.
+    col_inserted : [bool] partagé entre tous les gagnants du batch.
+    """
+    ws       = sh.worksheet("liste des gagnants")
+    all_vals = ws.get_all_values()
+
+    header_row = all_vals[2] if len(all_vals) > 2 else []
+    nom_col    = _find_col(header_row, ['nom'])
+    prenom_col = _find_col(header_row, ['prenom', 'prénom'])
+    phone_col  = _find_col(header_row, ['telephone', 'téléphone', 'tel'])
+    if nom_col    is None: nom_col    = 0
+    if prenom_col is None: prenom_col = 1
+    if phone_col  is None: phone_col  = 4
+
+    nom        = normalize(candidate['nom'])
+    prenom     = normalize(candidate['prenom'])
+    phone_norm = normalize_phone(candidate.get('phone', ''))
+    today      = datetime.now()
+
+    winner_row_1idx = None
+    for i, row in enumerate(all_vals):
+        if i < 3 or not any(c.strip() for c in row):
+            continue
+        n_val = row[nom_col].strip()    if nom_col    < len(row) else ""
+        p_val = row[prenom_col].strip() if prenom_col < len(row) else ""
+        if normalize(n_val) == nom and normalize(p_val) == prenom:
+            winner_row_1idx = i + 1
+            break
+        if phone_norm and phone_col < len(row):
+            if normalize_phone(row[phone_col]) == phone_norm:
+                winner_row_1idx = i + 1
+                break
+
+    if winner_row_1idx is None:
+        first_empty = len(all_vals) + 1
+        for i in range(3, len(all_vals)):
+            if not any(c.strip() for c in all_vals[i]):
+                first_empty = i + 1
+                break
+        ws.update(
+            values=[[candidate['nom'], candidate['prenom'],
+                     candidate.get('ville', ''), candidate['email'],
+                     format_phone(candidate['phone'])]],
+            range_name=f"A{first_empty}:E{first_empty}"
+        )
+        winner_row_1idx = first_empty
+
     if not col_inserted[0]:
         sh.batch_update({"requests": [{"insertDimension": {
             "range": {"sheetId": ws.id, "dimension": "COLUMNS",
@@ -385,17 +453,17 @@ def validate_and_register_winner(candidate, nom_jeu, sh, banned_rows,
         mois_an = f"{MOIS_FR[today.month - 1]} {today.year}"
         ws.update(values=[[f"{nom_jeu} {mois_an}"]], range_name="F3")
         col_inserted[0] = True
-    ws.update(values=[[today.strftime("%d/%m/%Y")]], range_name=f"F{winner_row_1idx}")
 
-    return True, reason
+    ws.update(values=[[today.strftime("%d/%m/%Y")]], range_name=f"F{winner_row_1idx}")
 
 
 def draw_with_checks(participants, n, creds_path, nom_jeu,
                      log_cb, done_cb, error_cb,
-                     bypass_6months=False):
+                     bypass_6months=False, dry_run=False):
     """
-    Tirage au sort aléatoire avec vérification d'éligibilité et enregistrement.
-    Exécuté dans un thread secondaire.
+    Tirage au sort aléatoire avec vérification d'éligibilité.
+    dry_run=True : vérifie sans écrire dans Google Sheets (écriture différée à l'export).
+    dry_run=False : écrit dans Google Sheets immédiatement (comportement SpectacleApp).
     bypass_6months : si True, la restriction 6 mois est ignorée.
     """
     sh = _sheets_client(creds_path)
@@ -406,6 +474,8 @@ def draw_with_checks(participants, n, creds_path, nom_jeu,
     log_cb(f"Données chargées : {len(banned_rows)} joueur(s) banni(s).")
     if bypass_6months:
         log_cb("ℹ  Vérification 6 mois désactivée (mode bypass).")
+    if dry_run:
+        log_cb("ℹ  Mode aperçu : les gagnants seront enregistrés à l'export.")
 
     pool = [p for p in participants if p['email']]
     random.shuffle(pool)
@@ -429,7 +499,7 @@ def draw_with_checks(participants, n, creds_path, nom_jeu,
         try:
             valid, reason = validate_and_register_winner(
                 candidate, nom_jeu, sh, banned_rows, col_inserted,
-                bypass_6months=bypass_6months)
+                bypass_6months=bypass_6months, dry_run=dry_run)
         except Exception as e:
             log_cb(f"⚠  Erreur {candidate['prenom']} {candidate['nom']} : {e}")
             continue
@@ -447,6 +517,138 @@ def draw_with_checks(participants, n, creds_path, nom_jeu,
                  f"({excluded} exclus).")
 
     done_cb(winners)
+
+
+def draw_complementary(participants, n_needed, existing_winners, excluded_noms,
+                        creds_path, nom_jeu, log_cb, done_cb, error_cb):
+    """
+    Tirage de complément : remplit les places restantes sans vérification des 6 mois.
+    Priorité aux candidats dont la dernière victoire est la plus éloignée dans le temps.
+    existing_winners : gagnants déjà tirés dans la session (exclus de ce tirage).
+    excluded_noms    : set de noms normalisés déjà dans la session (règle anti-famille).
+    """
+    sh = _sheets_client(creds_path)
+
+    # ── Charger les bannis ────────────────────────────────────────────────────
+    banned_rows = []
+    try:
+        banned_ws  = sh.worksheet("Joueurs à bannir des jeux")
+        all_banned = banned_ws.get_all_values()
+        banned_rows = [row for row in all_banned[1:] if any(c.strip() for c in row)]
+        log_cb(f"Bannis : {len(banned_rows)} joueur(s).")
+    except Exception as exc:
+        log_cb(f"⚠  « Joueurs à bannir des jeux » introuvable ({exc}).")
+
+    # ── Charger l'historique pour le tri ──────────────────────────────────────
+    hist_by_name  = {}   # (nom_norm, prn_norm) → last_win_date | None
+    hist_by_phone = {}   # phone_norm → last_win_date | None
+    try:
+        hist_ws    = sh.worksheet("liste des gagnants")
+        hist_vals  = hist_ws.get_all_values()
+        header_row = hist_vals[2] if len(hist_vals) > 2 else []
+        c_nom   = _find_col(header_row, ['nom'])
+        c_prn   = _find_col(header_row, ['prenom', 'prénom'])
+        c_phone = _find_col(header_row, ['telephone', 'téléphone', 'tel'])
+        nom_col   = c_nom   if c_nom   is not None else 0
+        prn_col   = c_prn   if c_prn   is not None else 1
+        phone_col = c_phone if c_phone is not None else 4
+        date_cols = [i for i in range(5, len(header_row)) if header_row[i].strip()]
+        for i, row in enumerate(hist_vals):
+            if i < 3 or not any(c.strip() for c in row):
+                continue
+            n_val  = row[nom_col].strip()   if nom_col   < len(row) else ""
+            p_val  = row[prn_col].strip()   if prn_col   < len(row) else ""
+            ph_val = row[phone_col].strip() if phone_col < len(row) else ""
+            dates  = [parse_date(row[dc]) for dc in date_cols
+                      if dc < len(row) and row[dc].strip()]
+            dates  = [d for d in dates if d]
+            last_d = max(dates) if dates else None
+            if n_val and p_val:
+                hist_by_name[(normalize(n_val), normalize(p_val))] = last_d
+            if ph_val:
+                hist_by_phone[normalize_phone(ph_val)] = last_d
+        log_cb(f"Historique chargé : {len(hist_by_name)} entrée(s).")
+    except Exception as exc:
+        log_cb(f"⚠  Historique non chargé ({exc}) — tri sans dates.")
+
+    # ── Construire les exclusions de session ──────────────────────────────────
+    exc_phones = {normalize_phone(w.get('phone', '')) for w in existing_winners
+                  if normalize_phone(w.get('phone', ''))}
+    exc_emails = {w.get('email', '').lower().strip() for w in existing_winners
+                  if w.get('email', '')}
+
+    # ── Construire et scorer le pool ──────────────────────────────────────────
+    pool_scored = []
+    excluded    = 0
+    for c in participants:
+        if not c.get('email'):
+            continue
+        # Déjà gagnant dans cette session ?
+        if c['email'].lower().strip() in exc_emails:
+            continue
+        p_norm = normalize_phone(c.get('phone', ''))
+        if p_norm and p_norm in exc_phones:
+            continue
+        nom_norm = normalize(c['nom'])
+        prn_norm = normalize(c['prenom'])
+        # Banni ?
+        is_banned = False
+        for brow in banned_rows:
+            if nom_norm in normalize(' '.join(brow)) and prn_norm in normalize(' '.join(brow)):
+                is_banned = True
+                break
+            if p_norm:
+                for cell in brow:
+                    if normalize_phone(cell) == p_norm:
+                        is_banned = True
+                        break
+            if is_banned:
+                break
+        if is_banned:
+            excluded += 1
+            log_cb(f"⚠  {c['prenom']} {c['nom']} — banni → exclu")
+            continue
+        # Même nom de famille que quelqu'un déjà tiré ?
+        if nom_norm in excluded_noms:
+            log_cb(f"⚠  {c['prenom']} {c['nom']} — même nom de famille → exclu")
+            continue
+        # Date de dernière victoire
+        last_d = hist_by_name.get((nom_norm, prn_norm))
+        if last_d is None and p_norm:
+            last_d = hist_by_phone.get(p_norm)
+        # Clé de tri : None → datetime.min (jamais gagné = priorité absolue)
+        pool_scored.append((last_d or datetime.min, id(c), c))
+
+    # ── Trier par date la plus ancienne (priorité aux gains les plus lointains) ─
+    pool_scored.sort(key=lambda x: x[0])
+
+    new_winners    = []
+    local_phones   = set(exc_phones)
+    local_noms     = set(excluded_noms)
+
+    for _, _, c in pool_scored:
+        if len(new_winners) >= n_needed:
+            break
+        p_norm   = normalize_phone(c.get('phone', ''))
+        nom_norm = normalize(c['nom'])
+        if p_norm and p_norm in local_phones:
+            continue
+        if nom_norm in local_noms:
+            continue
+        new_winners.append(c)
+        if p_norm:
+            local_phones.add(p_norm)
+        local_noms.add(nom_norm)
+        last_d = hist_by_name.get((nom_norm, normalize(c['prenom'])))
+        if last_d is None and p_norm:
+            last_d = hist_by_phone.get(p_norm)
+        date_str = last_d.strftime('%d/%m/%Y') if last_d else "jamais gagné"
+        log_cb(f"✓  {c['prenom']} {c['nom']} (dernier gain : {date_str})")
+
+    if len(new_winners) < n_needed:
+        error_cb(f"Seulement {len(new_winners)}/{n_needed} candidat(s) disponibles "
+                 f"pour le tirage de complément ({excluded} exclu(s)).")
+    done_cb(new_winners)
 
 
 # ══════════════════════════════════════════════════════════
@@ -997,6 +1199,9 @@ class FlashFMApp(tk.Tk):
         self.club_contacts  = load_club_contacts()
         self.participants   = []
         self.winners        = []
+        self.winner_urls    = {}
+        self._drawn_phones  = set()   # téléphones déjà tirés (toute la session)
+        self._drawn_noms    = set()   # noms normalisés déjà tirés (toute la session)
         self.creds_path     = tk.StringVar(
             value=find_credentials_file() or '')
         self._bypass_6months = tk.BooleanVar(value=False)
@@ -1214,25 +1419,41 @@ class FlashFMApp(tk.Tk):
         # Info vérification
         tk.Label(f,
                  text="ℹ  Le tirage vérifie automatiquement les joueurs bannis "
-                      "et les gains récents (< 6 mois) via Google Sheets.",
+                      "et les gains récents (< 6 mois) via Google Sheets. "
+                      "Les gagnants ne sont enregistrés dans l'historique "
+                      "qu'au moment de l'export Google Sheets (étape ④).",
                  bg=C_WHITE, fg="#666", font=("", 9),
                  wraplength=680, justify=tk.LEFT).pack(anchor="w", pady=(0, 6))
 
         # Option bypass 6 mois
         bypass_row = tk.Frame(f, bg=C_WHITE)
-        bypass_row.pack(fill=tk.X, pady=(0, 8))
+        bypass_row.pack(fill=tk.X, pady=(0, 4))
         tk.Checkbutton(
             bypass_row,
-            text="Ignorer la vérification 6 mois (participants peu nombreux)",
+            text="Ignorer la vérification 6 mois",
             variable=self._bypass_6months,
             bg=C_WHITE, font=("", 10),
             activebackground=C_WHITE,
         ).pack(side=tk.LEFT)
+        tk.Label(bypass_row,
+                 text="  ➕ Si des gagnants existent déjà : lance un tirage de complément "
+                      "(priorité aux gains les plus anciens)",
+                 bg=C_WHITE, fg="#888", font=("", 8)).pack(side=tk.LEFT)
 
-        # Bouton tirage
-        self.btn_draw = self._btn(f, "🎲   LANCER LE TIRAGE",
+        # Boutons tirage
+        draw_btn_row = tk.Frame(f, bg=C_WHITE)
+        draw_btn_row.pack(fill=tk.X, pady=(4, 0))
+        self.btn_draw = self._btn(draw_btn_row, "🎲   LANCER LE TIRAGE",
                                    self._do_draw, color=C_RED, font_size=13)
-        self.btn_draw.pack(anchor="w", pady=(0, 12))
+        self.btn_draw.pack(side=tk.LEFT, pady=(0, 12))
+        self.btn_reset_draw = self._btn(draw_btn_row, "🗑  Réinitialiser",
+                                         self._reset_draw, color="#888", font_size=10)
+        self.btn_reset_draw.pack(side=tk.LEFT, padx=(12, 0), pady=(0, 12))
+
+        # Label statut session
+        self.lbl_session = tk.Label(f, text="Session : 0 gagnant(s)",
+                                     bg=C_WHITE, fg="#888", font=("", 9, "italic"))
+        self.lbl_session.pack(anchor="w", pady=(0, 4))
 
         # Tableau résultats
         cols = ("nom", "prenom", "ville", "email", "telephone")
@@ -1272,7 +1493,19 @@ class FlashFMApp(tk.Tk):
             messagebox.showwarning("CSV manquant",
                 "Chargez d'abord un fichier CSV (étape ②).")
             return
-        n = self.nb_winners.get()
+
+        n      = self.nb_winners.get()
+        bypass = self._bypass_6months.get()
+
+        # ── Détection du mode complément ──────────────────────────────────────
+        complement_mode = len(self.winners) > 0 and bypass
+        n_needed        = n - len(self.winners) if complement_mode else n
+
+        if complement_mode and n_needed <= 0:
+            messagebox.showinfo("Tirage",
+                f"La liste contient déjà {len(self.winners)} gagnant(s) sur {n} demandé(s).\n"
+                f"Vous pouvez exporter directement.")
+            return
 
         filtered = self._get_dept_filtered()
         if len(filtered) < len(self.participants):
@@ -1280,19 +1513,27 @@ class FlashFMApp(tk.Tk):
                       f"{len(self.participants)} après filtrage.")
 
         if not self.creds_path.get():
+            if complement_mode:
+                messagebox.showwarning("Credentials manquants",
+                    "Le tirage de complément nécessite le fichier credentials Google.")
+                return
             if not messagebox.askyesno("Credentials manquants",
                 "Aucun fichier credentials Google sélectionné.\n\n"
                 "La vérification des éligibilités ne sera PAS effectuée.\n\n"
                 "Continuer quand même sans vérification ?"):
                 return
-            # Tirage simple sans vérification
             pool = [p for p in filtered if p['email']]
             if n > len(pool):
                 messagebox.showwarning("Pas assez de participants",
                     f"Seulement {len(pool)} participants avec email.")
                 return
             self.winners = random.sample(pool, n)
+            self._drawn_phones = {normalize_phone(w.get('phone', ''))
+                                   for w in self.winners
+                                   if normalize_phone(w.get('phone', ''))}
+            self._drawn_noms   = {normalize(w['nom']) for w in self.winners}
             self._update_winners_tree(self.winners)
+            self._update_session_label()
             self._log(f"Tirage simple (sans vérification) : {n} gagnants.")
             return
 
@@ -1301,42 +1542,120 @@ class FlashFMApp(tk.Tk):
                 "Installez gspread :\npip install gspread google-auth")
             return
 
-        # Tirage avec vérification (threaded)
-        self.btn_draw.config(state=tk.DISABLED, text="⏳  Tirage en cours…")
-        self.lbl_draw.config(text="Vérification des éligibilités en cours…",
-                             fg=C_GRAY)
-        self.update()
-
         nom_jeu = self.gv['nom_jeu'].get()
-        bypass  = self._bypass_6months.get()
 
-        def run():
-            try:
-                draw_with_checks(
-                    filtered, n,
-                    self.creds_path.get(), nom_jeu,
-                    log_cb        = lambda m: self.after(0, lambda msg=m: self._log(msg)),
-                    done_cb       = lambda w: self.after(0, lambda wl=w: self._draw_done(wl)),
-                    error_cb      = lambda m: self.after(0, lambda msg=m:
-                                       messagebox.showwarning("Tirage incomplet", msg)),
-                    bypass_6months = bypass,
-                )
-            except Exception as e:
-                self.after(0, lambda: self.lbl_draw.config(
-                    text=f"✗  Erreur : {e}", fg=C_RED))
-                self.after(0, lambda: self._log(f"Erreur tirage : {e}"))
-                self.after(0, lambda: self.btn_draw.config(
-                    state=tk.NORMAL, text="🎲   LANCER LE TIRAGE"))
+        if complement_mode:
+            # ── Tirage de complément ─────────────────────────────────────────
+            self.btn_draw.config(state=tk.DISABLED,
+                                  text=f"⏳  Tirage de complément ({n_needed} place(s))…")
+            self.lbl_draw.config(text="Chargement des données…", fg=C_GRAY)
+            self.update()
 
-        threading.Thread(target=run, daemon=True).start()
+            existing  = list(self.winners)
+            exc_noms  = set(self._drawn_noms)
+
+            def run_complement():
+                try:
+                    draw_complementary(
+                        filtered, n_needed, existing, exc_noms,
+                        self.creds_path.get(), nom_jeu,
+                        log_cb   = lambda m: self.after(0, lambda msg=m: self._log(msg)),
+                        done_cb  = lambda w: self.after(0,
+                                       lambda wl=w: self._draw_done_complement(wl)),
+                        error_cb = lambda m: self.after(0, lambda msg=m:
+                                       messagebox.showwarning("Tirage de complément", msg)),
+                    )
+                except Exception as e:
+                    self.after(0, lambda: self.lbl_draw.config(
+                        text=f"✗  Erreur : {e}", fg=C_RED))
+                    self.after(0, lambda: self._log(f"Erreur tirage complément : {e}"))
+                    self.after(0, lambda: self.btn_draw.config(
+                        state=tk.NORMAL, text="🎲   LANCER LE TIRAGE"))
+
+            threading.Thread(target=run_complement, daemon=True).start()
+
+        else:
+            # ── Tirage normal (dry_run : écriture différée à l'export) ───────
+            self.btn_draw.config(state=tk.DISABLED, text="⏳  Tirage en cours…")
+            self.lbl_draw.config(text="Vérification des éligibilités en cours…",
+                                  fg=C_GRAY)
+            self.update()
+
+            def run():
+                try:
+                    draw_with_checks(
+                        filtered, n,
+                        self.creds_path.get(), nom_jeu,
+                        log_cb        = lambda m: self.after(0, lambda msg=m: self._log(msg)),
+                        done_cb       = lambda w: self.after(0, lambda wl=w: self._draw_done(wl)),
+                        error_cb      = lambda m: self.after(0, lambda msg=m:
+                                           messagebox.showwarning("Tirage incomplet", msg)),
+                        bypass_6months = bypass,
+                        dry_run        = True,
+                    )
+                except Exception as e:
+                    self.after(0, lambda: self.lbl_draw.config(
+                        text=f"✗  Erreur : {e}", fg=C_RED))
+                    self.after(0, lambda: self._log(f"Erreur tirage : {e}"))
+                    self.after(0, lambda: self.btn_draw.config(
+                        state=tk.NORMAL, text="🎲   LANCER LE TIRAGE"))
+
+            threading.Thread(target=run, daemon=True).start()
 
     def _draw_done(self, winners):
+        """Fin du tirage normal : remplace la liste des gagnants."""
         self.winners = winners
+        self._drawn_phones = {normalize_phone(w.get('phone', ''))
+                               for w in winners
+                               if normalize_phone(w.get('phone', ''))}
+        self._drawn_noms   = {normalize(w['nom']) for w in winners}
         self._update_winners_tree(winners)
+        self._update_session_label()
         self.btn_draw.config(state=tk.NORMAL, text="🎲   LANCER LE TIRAGE")
         self.lbl_draw.config(
-            text=f"✓  {len(winners)} gagnant(s) validé(s)", fg=C_GREEN)
-        self._log(f"Tirage terminé : {len(winners)} gagnant(s) validé(s).")
+            text=f"✓  {len(winners)} gagnant(s) — à enregistrer via l'export ④",
+            fg=C_GREEN)
+        self._log(f"Tirage terminé : {len(winners)} gagnant(s) (en attente d'export).")
+
+    def _draw_done_complement(self, new_winners):
+        """Fin du tirage de complément : ajoute à la liste existante."""
+        self.winners.extend(new_winners)
+        self._drawn_phones.update(normalize_phone(w.get('phone', ''))
+                                   for w in new_winners
+                                   if normalize_phone(w.get('phone', '')))
+        self._drawn_noms.update(normalize(w['nom']) for w in new_winners)
+        self._update_winners_tree(self.winners)
+        self._update_session_label()
+        self.btn_draw.config(state=tk.NORMAL, text="🎲   LANCER LE TIRAGE")
+        self.lbl_draw.config(
+            text=f"✓  {len(self.winners)} gagnant(s) au total — à enregistrer via l'export ④",
+            fg=C_GREEN)
+        self._log(f"Complément : +{len(new_winners)} gagnant(s), "
+                  f"total {len(self.winners)} (en attente d'export).")
+
+    def _reset_draw(self):
+        """Réinitialise la session de tirage (efface tous les gagnants)."""
+        if self.winners:
+            if not messagebox.askyesno("Réinitialiser",
+                    f"Effacer les {len(self.winners)} gagnant(s) actuels ?\n"
+                    f"(ils ne seront PAS enregistrés dans l'historique)"):
+                return
+        self.winners       = []
+        self.winner_urls   = {}
+        self._drawn_phones = set()
+        self._drawn_noms   = set()
+        self._update_winners_tree([])
+        self._update_session_label()
+        self.lbl_draw.config(text="", fg=C_GREEN)
+        self._log("Session de tirage réinitialisée.")
+
+    def _update_session_label(self):
+        """Met à jour le compteur de la session de tirage."""
+        n   = len(self.winners)
+        tgt = self.nb_winners.get() if hasattr(self, 'nb_winners') else '?'
+        self.lbl_session.config(
+            text=f"Session : {n} gagnant(s)",
+            fg=C_GREEN if n >= tgt else "#888")
 
     def _update_winners_tree(self, winners):
         self.tree.delete(*self.tree.get_children())
@@ -1461,8 +1780,12 @@ class FlashFMApp(tk.Tk):
         self.lbl_sheets.config(text="⏳  Export en cours…", fg=C_GRAY)
         self.update()
 
+        nom_jeu_export = self.gv['nom_jeu'].get()
+        winners_to_reg = list(self.winners)
+
         def run():
             try:
+                sh = _sheets_client(self.creds_path.get())
                 if export_type == "match":
                     url = export_to_sheets_match(self.creds_path.get(), tab_name,
                                                  self.winners, game_info)
@@ -1471,6 +1794,21 @@ class FlashFMApp(tk.Tk):
                                            self.winners, game_info)
                 self.after(0, lambda: self.lbl_sheets.config(text=msg_ok, fg=C_GREEN))
                 self.after(0, lambda: self._log(f"{msg_log} → {url}"))
+
+                # ── Enregistrement des gagnants dans « liste des gagnants » ──
+                self.after(0, lambda: self._log(
+                    "⏳  Enregistrement dans « liste des gagnants »…"))
+                col_inserted = [False]
+                for w in winners_to_reg:
+                    try:
+                        register_winner_in_history(sh, w, nom_jeu_export, col_inserted)
+                    except Exception as ex:
+                        self.after(0, lambda err=str(ex): self._log(
+                            f"⚠  Historique : {err}"))
+                self.after(0, lambda: self._log(
+                    f"✓  {len(winners_to_reg)} gagnant(s) enregistré(s) dans "
+                    f"« liste des gagnants »."))
+
             except Exception as e:
                 err = str(e)
                 self.after(0, lambda: self.lbl_sheets.config(
