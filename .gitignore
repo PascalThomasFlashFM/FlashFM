@@ -1,0 +1,11 @@
+# Données personnelles : jamais dans le dépôt
+*.csv
+contacts-associations/exports/
+.export.json
+.requete.json
+
+# Fichiers techniques locaux
+*.php.json
+aal*.json
+finalizer.log
+node_modules/
