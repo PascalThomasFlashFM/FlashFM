@@ -2799,11 +2799,6 @@ def sports_draw_with_checks(participants, n, creds_path, ws_name,
         error_cb(f"Seulement {len(winners)}/{n} gagnants éligibles "
                  f"({excluded} exclu(s) : {raisons}).")
 
-    if winners:
-        log_cb("⏳  Enregistrement dans « liste des gagnants »…")
-        sports_register_winners_in_history(
-            sh, winners, nom_jeu or ws_name, log_cb)
-
     done_cb(winners)
 
 
@@ -2829,6 +2824,8 @@ class SportsApp(tk.Toplevel):
         self.winners       = []
         self.winner_urls   = {}
         self._bypass_6months = tk.BooleanVar(value=False)
+        self._drawn_phones  = set()
+        self._drawn_noms    = set()
         self.creds_path  = tk.StringVar(
             value=find_credentials_file() or '')
         self.v_tab_name  = tk.StringVar()
@@ -3446,13 +3443,13 @@ class SportsApp(tk.Toplevel):
                  text="ℹ  Vérifie que chaque candidat n'a pas déjà gagné cette "
                       "saison en lisant l'onglet Google Sheets sélectionné en ③. "
                       "Les gagnants sont enregistrés dans « liste des gagnants » "
-                      "immédiatement après le tirage.",
+                      "lors de l'export Google Sheets (⑦).",
                  bg=C_WHITE, fg="#666", font=("", 9),
                  wraplength=680, justify=tk.LEFT).pack(anchor="w", pady=(0, 6))
 
         # Option bypass 6 mois
         bypass_row = tk.Frame(f, bg=C_WHITE)
-        bypass_row.pack(fill=tk.X, pady=(0, 8))
+        bypass_row.pack(fill=tk.X, pady=(0, 4))
         tk.Checkbutton(
             bypass_row,
             text="Ignorer la vérification 6 mois (participants peu nombreux)",
@@ -3461,15 +3458,24 @@ class SportsApp(tk.Toplevel):
             activebackground=C_WHITE,
         ).pack(side=tk.LEFT)
         tk.Label(bypass_row,
-                 text="  ⚠ Si coché, la vérification 6 mois est ignorée "
-                      "(les gagnants sont quand même enregistrés dans « liste des gagnants »)",
+                 text="  ⚠ Si coché après un 1er tirage : tirage de complément "
+                      "(ajoute des gagnants en privilégiant ceux dont le gain est le plus ancien)",
                  bg=C_WHITE, fg=C_RED, font=("", 8),
                  wraplength=500, justify=tk.LEFT).pack(side=tk.LEFT)
 
-        self.btn_draw = ColorButton(f, text="🎲   LANCER LE TIRAGE",
+        btn_row = tk.Frame(f, bg=C_WHITE)
+        btn_row.pack(fill=tk.X, pady=(4, 0))
+        self.btn_draw = ColorButton(btn_row, text="🎲   LANCER LE TIRAGE",
                                      command=self._do_draw,
                                      bg=C_RED, font_size=13)
-        self.btn_draw.pack(anchor="w", pady=(0, 12))
+        self.btn_draw.pack(side=tk.LEFT, pady=(0, 12))
+        ColorButton(btn_row, text="🗑  Réinitialiser",
+                    command=self._reset_draw,
+                    bg="#999", font_size=10).pack(side=tk.LEFT, padx=(12, 0), pady=(0, 12))
+
+        self.lbl_session = tk.Label(f, text="Session : 0 gagnant(s)",
+                                     bg=C_WHITE, fg="#888", font=("", 9))
+        self.lbl_session.pack(anchor="w", pady=(0, 4))
 
         cols = ("nom", "prenom", "ville", "email", "telephone")
         self.tree = ttk.Treeview(f, columns=cols, show="headings",
@@ -3517,42 +3523,118 @@ class SportsApp(tk.Toplevel):
                 "pip install gspread google-auth", parent=self)
             return
 
-        self.btn_draw.config(state=tk.DISABLED, text="⏳  Tirage en cours…")
-        self.lbl_draw.config(text="Lecture de l'onglet…", fg=C_GRAY)
-        self.update()
+        bypass          = self._bypass_6months.get()
+        nom_jeu         = self.gv['nom_jeu'].get()
+        complement_mode = len(self.winners) > 0 and bypass
+        n_needed        = n - len(self.winners) if complement_mode else n
 
-        bypass  = self._bypass_6months.get()
-        nom_jeu = self.gv['nom_jeu'].get()
+        if complement_mode:
+            self.btn_draw.config(state=tk.DISABLED,
+                                  text=f"⏳  Tirage de complément ({n_needed} place(s))…")
+            self.lbl_draw.config(text="Chargement des données…", fg=C_GRAY)
+            self.update()
 
-        def run():
-            try:
-                sports_draw_with_checks(
-                    filtered, n,
-                    self.creds_path.get(), self.v_tab_name.get(),
-                    log_cb        = lambda m: self.after(0, lambda msg=m: self._log(msg)),
-                    done_cb       = lambda w: self.after(0, lambda wl=w: self._draw_done(wl)),
-                    error_cb      = lambda m: self.after(0, lambda msg=m:
-                                       messagebox.showwarning("Tirage incomplet", msg,
+            existing = list(self.winners)
+            exc_noms = set(self._drawn_noms)
+
+            def run_complement():
+                try:
+                    draw_complementary(
+                        filtered, n_needed, existing, exc_noms,
+                        self.creds_path.get(), nom_jeu,
+                        log_cb   = lambda m: self.after(0, lambda msg=m: self._log(msg)),
+                        done_cb  = lambda w: self.after(0,
+                                       lambda wl=w: self._draw_done_complement(wl)),
+                        error_cb = lambda m: self.after(0, lambda msg=m:
+                                       messagebox.showwarning("Tirage de complément", msg,
                                                               parent=self)),
-                    bypass_6months = bypass,
-                    nom_jeu        = nom_jeu,
-                )
-            except Exception as e:
-                self.after(0, lambda: self.lbl_draw.config(
-                    text=f"✗  Erreur : {e}", fg=C_RED))
-                self.after(0, lambda: self.btn_draw.config(
-                    state=tk.NORMAL, text="🎲   LANCER LE TIRAGE"))
+                    )
+                except Exception as e:
+                    self.after(0, lambda: self.lbl_draw.config(
+                        text=f"✗  Erreur : {e}", fg=C_RED))
+                    self.after(0, lambda: self._log(f"Erreur tirage complément : {e}"))
+                    self.after(0, lambda: self.btn_draw.config(
+                        state=tk.NORMAL, text="🎲   LANCER LE TIRAGE"))
 
-        threading.Thread(target=run, daemon=True).start()
+            threading.Thread(target=run_complement, daemon=True).start()
+
+        else:
+            self.btn_draw.config(state=tk.DISABLED, text="⏳  Tirage en cours…")
+            self.lbl_draw.config(text="Lecture de l'onglet…", fg=C_GRAY)
+            self.update()
+
+            def run():
+                try:
+                    sports_draw_with_checks(
+                        filtered, n,
+                        self.creds_path.get(), self.v_tab_name.get(),
+                        log_cb        = lambda m: self.after(0, lambda msg=m: self._log(msg)),
+                        done_cb       = lambda w: self.after(0, lambda wl=w: self._draw_done(wl)),
+                        error_cb      = lambda m: self.after(0, lambda msg=m:
+                                           messagebox.showwarning("Tirage incomplet", msg,
+                                                                  parent=self)),
+                        bypass_6months = bypass,
+                        nom_jeu        = nom_jeu,
+                    )
+                except Exception as e:
+                    self.after(0, lambda: self.lbl_draw.config(
+                        text=f"✗  Erreur : {e}", fg=C_RED))
+                    self.after(0, lambda: self.btn_draw.config(
+                        state=tk.NORMAL, text="🎲   LANCER LE TIRAGE"))
+
+            threading.Thread(target=run, daemon=True).start()
 
     def _draw_done(self, winners):
-        self.winners     = winners
-        self.winner_urls = {}
+        self.winners       = winners
+        self.winner_urls   = {}
+        self._drawn_phones = {normalize_phone(w.get('phone', ''))
+                               for w in winners
+                               if normalize_phone(w.get('phone', ''))}
+        self._drawn_noms   = {normalize(w['nom']) for w in winners}
         self._update_tree()
+        self._update_session_label()
         self.btn_draw.config(state=tk.NORMAL, text="🎲   LANCER LE TIRAGE")
         self.lbl_draw.config(
-            text=f"✓  {len(winners)} gagnant(s) validé(s)", fg=C_GREEN)
-        self._log(f"Tirage terminé : {len(winners)} gagnant(s).")
+            text=f"✓  {len(winners)} gagnant(s) — à enregistrer via l'export ⑦",
+            fg=C_GREEN)
+        self._log(f"Tirage terminé : {len(winners)} gagnant(s) (en attente d'export).")
+
+    def _draw_done_complement(self, new_winners):
+        self.winners.extend(new_winners)
+        self._drawn_phones.update(normalize_phone(w.get('phone', ''))
+                                   for w in new_winners
+                                   if normalize_phone(w.get('phone', '')))
+        self._drawn_noms.update(normalize(w['nom']) for w in new_winners)
+        self._update_tree()
+        self._update_session_label()
+        self.btn_draw.config(state=tk.NORMAL, text="🎲   LANCER LE TIRAGE")
+        self.lbl_draw.config(
+            text=f"✓  {len(self.winners)} gagnant(s) au total — à enregistrer via l'export ⑦",
+            fg=C_GREEN)
+        self._log(f"Complément : +{len(new_winners)} gagnant(s), "
+                  f"total {len(self.winners)} (en attente d'export).")
+
+    def _reset_draw(self):
+        if self.winners:
+            if not messagebox.askyesno("Réinitialiser",
+                    f"Effacer les {len(self.winners)} gagnant(s) actuels ?\n"
+                    f"(ils ne seront PAS enregistrés dans l'historique)", parent=self):
+                return
+        self.winners       = []
+        self.winner_urls   = {}
+        self._drawn_phones = set()
+        self._drawn_noms   = set()
+        self._update_tree()
+        self._update_session_label()
+        self.lbl_draw.config(text="", fg=C_GREEN)
+        self._log("Session de tirage réinitialisée.")
+
+    def _update_session_label(self):
+        n   = len(self.winners)
+        tgt = self.nb_winners.get() if hasattr(self, 'nb_winners') else '?'
+        self.lbl_session.config(
+            text=f"Session : {n} gagnant(s)",
+            fg=C_GREEN if n >= tgt else "#888")
 
     def _update_tree(self):
         self.tree.delete(*self.tree.get_children())
@@ -3717,6 +3799,14 @@ class SportsApp(tk.Toplevel):
                 ws  = sh.worksheet(tab)
                 row = sports_export_to_sheet(
                     ws, self.winners, nom_jeu, date, lieu, self.winner_urls)
+                col_inserted = [False]
+                nom_jeu_export = nom_jeu or tab
+                for w in self.winners:
+                    try:
+                        register_winner_in_history(sh, w, nom_jeu_export, col_inserted)
+                    except Exception as ex:
+                        self.after(0, lambda err=str(ex): self._log(
+                            f"⚠  Historique : {err}"))
                 self.after(0, lambda: self.lbl_sheets.config(
                     text=f"✓  Tableau ajouté dans « {tab} » à partir de la ligne {row}",
                     fg=C_GREEN))
@@ -4041,6 +4131,9 @@ class SpectacleApp(tk.Toplevel):
         self.participants = []
         self.winners      = []
         self.winner_urls  = {}
+        self._bypass_6months = tk.BooleanVar(value=False)
+        self._drawn_phones   = set()
+        self._drawn_noms     = set()
         self.creds_path   = tk.StringVar(
             value=find_credentials_file() or '')
         self.v_dbx_key     = tk.StringVar(value=cfg.get('dropbox_app_key', ''))
@@ -4587,12 +4680,39 @@ class SpectacleApp(tk.Toplevel):
         tk.Label(f,
                  text="Vérifie les joueurs bannis et les gains récents (< 6 mois) "
                       "dans « liste des gagnants » du Google Sheets. "
-                      "Les gagnants sont enregistrés dans cet onglet dès le tirage.",
+                      "Les gagnants sont enregistrés dans cet onglet lors de l'export (⑦).",
                  bg=C_WHITE, fg="#666", font=("", 9),
-                 wraplength=680, justify=tk.LEFT).pack(anchor="w", pady=(0, 8))
-        ColorButton(f, text="🎲   LANCER LE TIRAGE AU SORT",
-                    command=self._do_draw,
-                    bg=self.C_SPECTACLE, font_size=12).pack(anchor="w")
+                 wraplength=680, justify=tk.LEFT).pack(anchor="w", pady=(0, 6))
+
+        bypass_row = tk.Frame(f, bg=C_WHITE)
+        bypass_row.pack(fill=tk.X, pady=(0, 4))
+        tk.Checkbutton(
+            bypass_row,
+            text="Ignorer la vérification 6 mois (participants peu nombreux)",
+            variable=self._bypass_6months,
+            bg=C_WHITE, font=("", 10),
+            activebackground=C_WHITE,
+        ).pack(side=tk.LEFT)
+        tk.Label(bypass_row,
+                 text="  ⚠ Si coché après un 1er tirage : tirage de complément "
+                      "(ajoute des gagnants en privilégiant ceux dont le gain est le plus ancien)",
+                 bg=C_WHITE, fg=C_RED, font=("", 8),
+                 wraplength=500, justify=tk.LEFT).pack(side=tk.LEFT)
+
+        btn_row = tk.Frame(f, bg=C_WHITE)
+        btn_row.pack(fill=tk.X, pady=(4, 0))
+        self.btn_draw = ColorButton(btn_row, text="🎲   LANCER LE TIRAGE AU SORT",
+                                     command=self._do_draw,
+                                     bg=self.C_SPECTACLE, font_size=12)
+        self.btn_draw.pack(side=tk.LEFT, pady=(0, 12))
+        ColorButton(btn_row, text="🗑  Réinitialiser",
+                    command=self._reset_draw,
+                    bg="#999", font_size=10).pack(side=tk.LEFT, padx=(12, 0), pady=(0, 12))
+
+        self.lbl_session = tk.Label(f, text="Session : 0 gagnant(s)",
+                                     bg=C_WHITE, fg="#888", font=("", 9))
+        self.lbl_session.pack(anchor="w", pady=(0, 4))
+
         cols = ("nom", "prenom", "ville", "email", "telephone")
         self.tree = ttk.Treeview(f, columns=cols, show="headings", height=6)
         for col, lbl, w in [("nom","Nom",120), ("prenom","Prénom",100),
@@ -4620,34 +4740,127 @@ class SpectacleApp(tk.Toplevel):
             self._log(f"Filtre départements : {len(filtered)} participant(s) sur "
                       f"{len(self.participants)} après filtrage.")
 
-        self.lbl_draw.config(text="⏳  Tirage en cours…", fg=C_GRAY)
-        self.update()
+        bypass          = self._bypass_6months.get()
+        nom_jeu         = self.gv['nom_jeu'].get()
+        complement_mode = len(self.winners) > 0 and bypass
+        n_needed        = n - len(self.winners) if complement_mode else n
 
-        def done_cb(winners):
-            self.winners     = winners
-            self.winner_urls = {}
-            self.after(0, lambda: self._draw_done(winners))
+        if complement_mode:
+            self.btn_draw.config(state=tk.DISABLED,
+                                  text=f"⏳  Tirage de complément ({n_needed} place(s))…")
+            self.lbl_draw.config(text="Chargement des données…", fg=C_GRAY)
+            self.update()
 
-        def error_cb(msg):
-            self.after(0, lambda: messagebox.showwarning("Tirage", msg, parent=self))
+            existing = list(self.winners)
+            exc_noms = set(self._drawn_noms)
 
-        threading.Thread(
-            target=draw_with_checks,
-            args=(filtered, n, self.creds_path.get(),
-                  self.gv['nom_jeu'].get(),
-                  lambda m: self.after(0, lambda mm=m: self._log(mm)),
-                  done_cb, error_cb),
-            daemon=True).start()
+            def run_complement():
+                try:
+                    draw_complementary(
+                        filtered, n_needed, existing, exc_noms,
+                        self.creds_path.get(), nom_jeu,
+                        log_cb   = lambda m: self.after(0, lambda msg=m: self._log(msg)),
+                        done_cb  = lambda w: self.after(0,
+                                       lambda wl=w: self._draw_done_complement(wl)),
+                        error_cb = lambda m: self.after(0, lambda msg=m:
+                                       messagebox.showwarning("Tirage de complément", msg,
+                                                              parent=self)),
+                    )
+                except Exception as e:
+                    self.after(0, lambda: self.lbl_draw.config(
+                        text=f"✗  Erreur : {e}", fg=C_RED))
+                    self.after(0, lambda: self._log(f"Erreur tirage complément : {e}"))
+                    self.after(0, lambda: self.btn_draw.config(
+                        state=tk.NORMAL, text="🎲   LANCER LE TIRAGE AU SORT"))
+
+            threading.Thread(target=run_complement, daemon=True).start()
+
+        else:
+            self.btn_draw.config(state=tk.DISABLED, text="⏳  Tirage en cours…")
+            self.lbl_draw.config(text="Vérification des éligibilités en cours…", fg=C_GRAY)
+            self.update()
+
+            def run():
+                try:
+                    draw_with_checks(
+                        filtered, n,
+                        self.creds_path.get(), nom_jeu,
+                        log_cb        = lambda m: self.after(0, lambda msg=m: self._log(msg)),
+                        done_cb       = lambda w: self.after(0, lambda wl=w: self._draw_done(wl)),
+                        error_cb      = lambda m: self.after(0, lambda msg=m:
+                                           messagebox.showwarning("Tirage incomplet", msg,
+                                                                  parent=self)),
+                        bypass_6months = bypass,
+                        dry_run        = True,
+                    )
+                except Exception as e:
+                    self.after(0, lambda: self.lbl_draw.config(
+                        text=f"✗  Erreur : {e}", fg=C_RED))
+                    self.after(0, lambda: self._log(f"Erreur tirage : {e}"))
+                    self.after(0, lambda: self.btn_draw.config(
+                        state=tk.NORMAL, text="🎲   LANCER LE TIRAGE AU SORT"))
+
+            threading.Thread(target=run, daemon=True).start()
 
     def _draw_done(self, winners):
+        self.winners       = winners
+        self.winner_urls   = {}
+        self._drawn_phones = {normalize_phone(w.get('phone', ''))
+                               for w in winners
+                               if normalize_phone(w.get('phone', ''))}
+        self._drawn_noms   = {normalize(w['nom']) for w in winners}
         self.tree.delete(*self.tree.get_children())
         for w in winners:
             self.tree.insert("", tk.END, values=(
                 w['nom'], w['prenom'], w.get('ville', ''),
                 w['email'], format_phone(w['phone'])))
+        self._update_session_label()
+        self.btn_draw.config(state=tk.NORMAL, text="🎲   LANCER LE TIRAGE AU SORT")
         self.lbl_draw.config(
-            text=f"✓  {len(winners)} gagnant(s) tiré(s) au sort.", fg=C_GREEN)
-        self._log(f"Tirage terminé : {len(winners)} gagnant(s).")
+            text=f"✓  {len(winners)} gagnant(s) — à enregistrer via l'export ⑦",
+            fg=C_GREEN)
+        self._log(f"Tirage terminé : {len(winners)} gagnant(s) (en attente d'export).")
+
+    def _draw_done_complement(self, new_winners):
+        self.winners.extend(new_winners)
+        self._drawn_phones.update(normalize_phone(w.get('phone', ''))
+                                   for w in new_winners
+                                   if normalize_phone(w.get('phone', '')))
+        self._drawn_noms.update(normalize(w['nom']) for w in new_winners)
+        self.tree.delete(*self.tree.get_children())
+        for w in self.winners:
+            self.tree.insert("", tk.END, values=(
+                w['nom'], w['prenom'], w.get('ville', ''),
+                w['email'], format_phone(w['phone'])))
+        self._update_session_label()
+        self.btn_draw.config(state=tk.NORMAL, text="🎲   LANCER LE TIRAGE AU SORT")
+        self.lbl_draw.config(
+            text=f"✓  {len(self.winners)} gagnant(s) au total — à enregistrer via l'export ⑦",
+            fg=C_GREEN)
+        self._log(f"Complément : +{len(new_winners)} gagnant(s), "
+                  f"total {len(self.winners)} (en attente d'export).")
+
+    def _reset_draw(self):
+        if self.winners:
+            if not messagebox.askyesno("Réinitialiser",
+                    f"Effacer les {len(self.winners)} gagnant(s) actuels ?\n"
+                    f"(ils ne seront PAS enregistrés dans l'historique)", parent=self):
+                return
+        self.winners       = []
+        self.winner_urls   = {}
+        self._drawn_phones = set()
+        self._drawn_noms   = set()
+        self.tree.delete(*self.tree.get_children())
+        self._update_session_label()
+        self.lbl_draw.config(text="", fg=C_GREEN)
+        self._log("Session de tirage réinitialisée.")
+
+    def _update_session_label(self):
+        n   = len(self.winners)
+        tgt = self.nb_winners.get() if hasattr(self, 'nb_winners') else '?'
+        self.lbl_session.config(
+            text=f"Session : {n} gagnant(s)",
+            fg=C_GREEN if n >= tgt else "#888")
 
     # ⑥ Distribution des e-billets
     def _build_step6(self):
@@ -4794,6 +5007,15 @@ class SpectacleApp(tk.Toplevel):
                     self.creds_path.get(), tab_name, self.winners,
                     {'nom_jeu': nom_jeu, 'date': date, 'lieu': lieu},
                     self.winner_urls)
+                sh = _sheets_client(self.creds_path.get())
+                col_inserted = [False]
+                nom_jeu_export = nom_jeu or tab_name
+                for w in self.winners:
+                    try:
+                        register_winner_in_history(sh, w, nom_jeu_export, col_inserted)
+                    except Exception as ex:
+                        self.after(0, lambda err=str(ex): self._log(
+                            f"⚠  Historique : {err}"))
                 self.after(0, lambda: self.lbl_export.config(
                     text=f"✓  Onglet « {tab_name} » créé.", fg=C_GREEN))
                 self.after(0, lambda: self._log(f"Export Sheets OK → {url}"))
