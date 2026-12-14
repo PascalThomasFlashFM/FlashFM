@@ -157,9 +157,9 @@ def get_existing_players(all_values: list) -> dict:
 
 
 def _parse_date(date_str: str):
-    for fmt in ("%d/%m/%y", "%d/%m/%Y"):
+    for fmt in ("%d/%m/%y", "%d/%m/%Y", "%Y-%m-%d"):
         try:
-            return datetime.strptime(date_str, fmt)
+            return datetime.strptime(date_str.strip(), fmt)
         except ValueError:
             pass
     return None
@@ -274,9 +274,17 @@ def write_to_sheet(records: list, log_callback=None) -> tuple:
                 log(f"  · {rec['prenom']} {rec['nom']} : passé(e) à l'antenne il y a {days_ago}j → ignoré.")
                 continue
             else:
-                # Passé il y a plus de 30 jours → réinscrire avec l'ancienne date en col H
+                # A joué il y a >30 jours. Vérifier que l'inscription CSV est
+                # postérieure au dernier passage → sinon c'est l'ancienne
+                # inscription qui traîne dans le CSV, pas une vraie réinscription.
+                date_insc = _parse_date(rec.get("date_inscription", ""))
+                if date_insc is None or date_insc <= most_recent:
+                    skipped += 1
+                    log(f"  · {rec['prenom']} {rec['nom']} : ancienne inscription (CSV {rec.get('date_inscription','?')} ≤ dernier passage {most_recent.strftime('%d/%m/%Y')}) → ignoré.")
+                    continue
+                # Vraie réinscription postérieure au dernier passage → ajouter
                 col_h = most_recent.strftime("%d/%m/%Y")
-                log(f"  · {rec['prenom']} {rec['nom']} : dernier passage {col_h} ({days_ago}j) → réinscrit(e).")
+                log(f"  · {rec['prenom']} {rec['nom']} : réinscrit(e) le {rec.get('date_inscription','?')}, dernier passage {col_h} → ajouté.")
 
         row = ["", rec["prenom"], rec["nom"], rec["telephone"], rec["ville"], "", rec["email"], col_h, ""]
         rows_to_append.append(row)
@@ -328,17 +336,19 @@ def parse_csv(filepath: str) -> list:
         )
 
     coord_col = None
+    date_col  = None
     for col in rows[0].keys():
         col_clean = col.strip().lstrip("﻿").lower()
         if "coordonn" in col_clean:
             coord_col = col
-            break
+        if "dateinscri" in col_clean or col_clean in ("date", "dateinscription"):
+            date_col = col
 
     if coord_col is None:
         cols = list(rows[0].keys())
         raise ValueError(
             f"Colonne 'Coordonnees' introuvable dans le CSV.\n"
-            f"Colonnes d\xe9tect\xe9es ({len(cols)}) : {cols}"
+            f"Colonnes détectées ({len(cols)}) : {cols}"
         )
 
     for row in rows:
@@ -347,6 +357,7 @@ def parse_csv(filepath: str) -> list:
         if raw:
             fields = extract_fields(raw)
             fields["_raw"] = raw
+            fields["date_inscription"] = row.get(date_col, "").strip() if date_col else ""
             records.append(fields)
 
     return records
