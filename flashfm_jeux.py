@@ -4134,12 +4134,82 @@ class SportsApp(SmsMixin, tk.Toplevel):
                       "à la suite des tableaux existants.",
                  bg=C_WHITE, fg="#666", font=("", 9),
                  wraplength=680, justify=tk.LEFT).pack(anchor="w", pady=(0, 10))
-        ColorButton(f, text="📊   EXPORTER VERS GOOGLE SHEETS",
+        btn_row7 = tk.Frame(f, bg=C_WHITE)
+        btn_row7.pack(anchor="w", pady=(0, 6))
+        ColorButton(btn_row7, text="📊   EXPORTER VERS GOOGLE SHEETS",
                     command=self._do_export_sheet,
-                    bg="#1A6B35", font_size=11).pack(anchor="w", pady=(0, 6))
+                    bg="#1A6B35", font_size=11).pack(side=tk.LEFT, padx=(0, 10))
+        ColorButton(btn_row7, text="📥 Charger depuis Sheets",
+                    command=self._import_from_sheet,
+                    bg="#5D4037", font_size=10).pack(side=tk.LEFT)
         self.lbl_sheets = tk.Label(f, text="", bg=C_WHITE,
                                     fg=C_GREEN, font=("", 10))
         self.lbl_sheets.pack(anchor="w")
+
+    def _import_from_sheet(self):
+        if not self.creds_path.get() or not self.v_tab_name.get():
+            messagebox.showwarning("Configuration manquante",
+                "Configurez les credentials et l'onglet (étape ③).", parent=self)
+            return
+        tab = self.v_tab_name.get()
+        if not messagebox.askyesno("Charger depuis Sheets",
+                f"Recharger les gagnants depuis l'onglet :\n« {tab} »\n\n"
+                f"Les gagnants actuels seront remplacés.", parent=self):
+            return
+        self.lbl_sheets.config(text="⏳  Chargement…", fg=C_GRAY)
+        self.update()
+
+        def run():
+            try:
+                sh   = _sheets_client(self.creds_path.get())
+                ws   = sh.worksheet(tab)
+                rows = ws.get_all_values()
+                # Find header row (contains "Nom", "Prénom", "Email")
+                hdr_idx = None
+                for i, row in enumerate(rows):
+                    if len(row) >= 4 and row[0].strip() == "Nom" and "mail" in row[3].lower():
+                        hdr_idx = i
+                        break
+                if hdr_idx is None:
+                    self.after(0, lambda: self.lbl_sheets.config(
+                        text="✗  Impossible de trouver les en-têtes dans cet onglet.", fg=C_RED))
+                    return
+                winners = []
+                winner_urls = {}
+                for row in rows[hdr_idx + 1:]:
+                    if not row or not row[0].strip():
+                        continue
+                    nom    = row[0].strip() if len(row) > 0 else ''
+                    prenom = row[1].strip() if len(row) > 1 else ''
+                    ville  = row[2].strip() if len(row) > 2 else ''
+                    email  = row[3].strip() if len(row) > 3 else ''
+                    phone  = row[4].strip() if len(row) > 4 else ''
+                    lien   = row[5].strip() if len(row) > 5 else ''
+                    if not nom and not email:
+                        continue
+                    w = {'nom': nom, 'prenom': prenom, 'ville': ville,
+                         'email': email, 'phone': phone}
+                    winners.append(w)
+                    if lien:
+                        winner_urls[email] = lien
+                n = len(winners)
+                self.winners     = winners
+                self.winner_urls = winner_urls
+                self._drawn_phones = {normalize_phone(w.get('phone',''))
+                                       for w in winners
+                                       if normalize_phone(w.get('phone',''))}
+                self._drawn_noms   = {normalize(w['nom']) for w in winners}
+                self.after(0, self._update_tree)
+                self.after(0, self._update_session_label)
+                self.after(0, lambda: self.lbl_sheets.config(
+                    text=f"✓  {n} gagnant(s) rechargé(s) depuis « {tab} ».", fg=C_GREEN))
+                self.after(0, lambda: self._log(
+                    f"Import Sheets : {n} gagnant(s) rechargé(s) depuis « {tab} »."))
+            except Exception as e:
+                self.after(0, lambda: self.lbl_sheets.config(
+                    text=f"✗  Erreur : {e}", fg=C_RED))
+
+        threading.Thread(target=run, daemon=True).start()
 
     def _do_export_sheet(self):
         if not self.winners:
@@ -5398,11 +5468,88 @@ class SpectacleApp(SmsMixin, tk.Toplevel):
                       "L'onglet « liste des gagnants » a déjà été mis à jour lors du tirage.",
                  bg=C_WHITE, fg="#666", font=("", 9),
                  wraplength=680, justify=tk.LEFT).pack(anchor="w", pady=(0, 10))
-        ColorButton(f, text="📊   EXPORTER VERS GOOGLE SHEETS",
+        btn_row7 = tk.Frame(f, bg=C_WHITE)
+        btn_row7.pack(anchor="w")
+        ColorButton(btn_row7, text="📊   EXPORTER VERS GOOGLE SHEETS",
                     command=self._do_export_sheet,
-                    bg=self.C_SPECTACLE, font_size=11).pack(anchor="w")
+                    bg=self.C_SPECTACLE, font_size=11).pack(side=tk.LEFT, padx=(0, 10))
+        ColorButton(btn_row7, text="📥 Charger depuis Sheets",
+                    command=self._import_from_sheet,
+                    bg="#5D4037", font_size=10).pack(side=tk.LEFT)
         self.lbl_export = tk.Label(f, text="", bg=C_WHITE, font=("", 10))
         self.lbl_export.pack(anchor="w", pady=(6, 0))
+
+    def _import_from_sheet(self):
+        nom_jeu  = self.gv['nom_jeu'].get().strip()
+        now      = datetime.now()
+        mois     = ["janvier","février","mars","avril","mai","juin","juillet",
+                    "août","septembre","octobre","novembre","décembre"][now.month - 1]
+        tab_name = f"{nom_jeu} {mois} {now.year}"
+        if not self.creds_path.get():
+            messagebox.showwarning("Credentials",
+                "Sélectionnez les credentials Google (③).", parent=self)
+            return
+        if not messagebox.askyesno("Charger depuis Sheets",
+                f"Recharger les gagnants depuis l'onglet :\n« {tab_name} »\n\n"
+                f"Les gagnants actuels seront remplacés.", parent=self):
+            return
+        self.lbl_export.config(text="⏳  Chargement…", fg=C_GRAY)
+        self.update()
+
+        def run():
+            try:
+                sh   = _sheets_client(self.creds_path.get())
+                ws   = sh.worksheet(tab_name)
+                rows = ws.get_all_values()
+                hdr_idx = None
+                for i, row in enumerate(rows):
+                    if len(row) >= 4 and row[0].strip() == "Nom" and "mail" in row[3].lower():
+                        hdr_idx = i
+                        break
+                if hdr_idx is None:
+                    self.after(0, lambda: self.lbl_export.config(
+                        text="✗  Impossible de trouver les en-têtes dans cet onglet.", fg=C_RED))
+                    return
+                winners = []
+                winner_urls = {}
+                for row in rows[hdr_idx + 1:]:
+                    if not row or not row[0].strip():
+                        continue
+                    nom    = row[0].strip() if len(row) > 0 else ''
+                    prenom = row[1].strip() if len(row) > 1 else ''
+                    ville  = row[2].strip() if len(row) > 2 else ''
+                    email  = row[3].strip() if len(row) > 3 else ''
+                    phone  = row[4].strip() if len(row) > 4 else ''
+                    lien   = row[5].strip() if len(row) > 5 else ''
+                    if not nom and not email:
+                        continue
+                    w = {'nom': nom, 'prenom': prenom, 'ville': ville,
+                         'email': email, 'phone': phone}
+                    winners.append(w)
+                    if lien:
+                        winner_urls[email] = lien
+                n = len(winners)
+                self.winners     = winners
+                self.winner_urls = winner_urls
+                self._drawn_phones = {normalize_phone(w.get('phone',''))
+                                       for w in winners
+                                       if normalize_phone(w.get('phone',''))}
+                self._drawn_noms   = {normalize(w['nom']) for w in winners}
+                self.after(0, lambda: [
+                    self.tree.delete(*self.tree.get_children()),
+                    [self.tree.insert("", tk.END, values=(
+                        w.get('nom',''), w.get('prenom',''), w.get('ville',''),
+                        w.get('email',''), w.get('phone',''))) for w in self.winners]])
+                self.after(0, self._update_session_label)
+                self.after(0, lambda: self.lbl_export.config(
+                    text=f"✓  {n} gagnant(s) rechargé(s) depuis « {tab_name} ».", fg=C_GREEN))
+                self.after(0, lambda: self._log(
+                    f"Import Sheets : {n} gagnant(s) rechargé(s) depuis « {tab_name} »."))
+            except Exception as e:
+                self.after(0, lambda: self.lbl_export.config(
+                    text=f"✗  Erreur : {e}", fg=C_RED))
+
+        threading.Thread(target=run, daemon=True).start()
 
     def _do_export_sheet(self):
         if not self.winners:
