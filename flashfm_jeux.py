@@ -1287,11 +1287,13 @@ class SmsMixin:
                                             width=26, state="readonly")
         self._sms_tpl_combo.pack(side=tk.LEFT, padx=8)
         self._sms_tpl_combo.bind("<<ComboboxSelected>>", self._on_sms_tpl_select)
-        ColorButton(tpl_row, text="➕ Ajouter",   command=self._sms_add_template,
+        sms_btn_row = tk.Frame(f, bg=C_WHITE)
+        sms_btn_row.pack(fill=tk.X, pady=(4, 6))
+        ColorButton(sms_btn_row, text="➕ Ajouter",   command=self._sms_add_template,
                     bg="#4CAF50", font_size=9).pack(side=tk.LEFT, padx=2)
-        ColorButton(tpl_row, text="✏ Renommer",  command=self._sms_edit_template,
+        ColorButton(sms_btn_row, text="✏ Renommer",  command=self._sms_edit_template,
                     bg="#2196F3", font_size=9).pack(side=tk.LEFT, padx=2)
-        ColorButton(tpl_row, text="🗑 Supprimer", command=self._sms_del_template,
+        ColorButton(sms_btn_row, text="🗑 Supprimer", command=self._sms_del_template,
                     bg="#F44336", font_size=9).pack(side=tk.LEFT, padx=2)
 
         tk.Label(f, text="Message à envoyer (modifiable avant envoi) :",
@@ -2351,31 +2353,31 @@ class FlashFMApp(SmsMixin, tk.Tk):
 
         # Champs CC (2 personnes supplémentaires en copie)
         tk.Label(grid, text="CC 1 – Prénom :", bg=C_WHITE,
-                 font=("", 10)).grid(row=2, column=0, sticky="w", pady=(6, 3))
+                 font=("", 10)).grid(row=2, column=0, sticky="w", pady=(6, 2))
         self._club_cc_prenom[0] = tk.StringVar()
         tk.Entry(grid, textvariable=self._club_cc_prenom[0],
-                 width=22, font=("", 10)).grid(row=2, column=1, sticky="w", padx=8)
-        tk.Label(grid, text="Email :", bg=C_WHITE,
-                 font=("", 10)).grid(row=2, column=2, sticky="w")
+                 width=36, font=("", 10)).grid(row=2, column=1, sticky="w", padx=8)
+        tk.Label(grid, text="CC 1 – Email :", bg=C_WHITE,
+                 font=("", 10)).grid(row=3, column=0, sticky="w", pady=(0, 4))
         self._club_cc_email[0] = tk.StringVar()
         tk.Entry(grid, textvariable=self._club_cc_email[0],
-                 width=30, font=("", 10)).grid(row=2, column=3, sticky="w", padx=8)
+                 width=36, font=("", 10)).grid(row=3, column=1, sticky="w", padx=8)
 
         tk.Label(grid, text="CC 2 – Prénom :", bg=C_WHITE,
-                 font=("", 10)).grid(row=3, column=0, sticky="w", pady=3)
+                 font=("", 10)).grid(row=4, column=0, sticky="w", pady=(2, 2))
         self._club_cc_prenom[1] = tk.StringVar()
         tk.Entry(grid, textvariable=self._club_cc_prenom[1],
-                 width=22, font=("", 10)).grid(row=3, column=1, sticky="w", padx=8)
-        tk.Label(grid, text="Email :", bg=C_WHITE,
-                 font=("", 10)).grid(row=3, column=2, sticky="w")
+                 width=36, font=("", 10)).grid(row=4, column=1, sticky="w", padx=8)
+        tk.Label(grid, text="CC 2 – Email :", bg=C_WHITE,
+                 font=("", 10)).grid(row=5, column=0, sticky="w", pady=(0, 4))
         self._club_cc_email[1] = tk.StringVar()
         tk.Entry(grid, textvariable=self._club_cc_email[1],
-                 width=30, font=("", 10)).grid(row=3, column=3, sticky="w", padx=8)
+                 width=36, font=("", 10)).grid(row=5, column=1, sticky="w", padx=8)
 
         # Bouton mémoriser
         self._btn(grid, "💾  Mémoriser pour ce club",
                   self._save_club_contact, color="#555",
-                  font_size=9).grid(row=0, column=4, rowspan=4, padx=(12, 0))
+                  font_size=9).grid(row=0, column=2, rowspan=6, padx=(12, 0))
 
         # ── Boutons envoi ────────────────────────────────────────────────────
         row_btns = tk.Frame(f, bg=C_WHITE)
