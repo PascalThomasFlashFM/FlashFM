@@ -8,8 +8,8 @@ Nécessite : pip install gspread google-auth
 """
 
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox, scrolledtext
-import json, os, csv, io, re, random, smtplib, threading, unicodedata, shutil, time
+from tkinter import ttk, filedialog, messagebox, scrolledtext, simpledialog
+import json, os, csv, io, re, random, smtplib, threading, unicodedata, shutil, time, subprocess
 from datetime import datetime, timedelta
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
@@ -85,6 +85,52 @@ def normalize_phone(phone):
     if not phone:
         return ""
     return re.sub(r'\D', '', str(phone))
+
+
+def to_international_phone(phone):
+    """Converts French phone number to +33 international format."""
+    if not phone:
+        return None
+    digits = re.sub(r'\D', '', str(phone))
+    if len(digits) == 10 and digits.startswith('0'):
+        return '+33' + digits[1:]
+    if len(digits) == 11 and digits.startswith('33'):
+        return '+' + digits
+    if len(digits) == 12 and digits.startswith('+33'):
+        return digits
+    return None
+
+
+SMS_TEMPLATES_FILE = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), 'sms_templates.json')
+
+DEFAULT_SMS_TEMPLATES = {
+    "LH": "Bonjour c'est Flash FM, vous avez été tiré au sort pour notre jeu LH / Nantes (match demain à 16h00) et nous vous avons adressé vos places par mail. Nous vous contactons par SMS car vous n'avez toujours pas validé la bonne réception de vos places. Merci de vérifier votre boite mail, éventuellement vos spams, et de nous confirmer par retour de mail la bonne réception. Merci et bonne journée.",
+    "Concerts": "Bonjour c'est Flash FM. Suite à votre participation à notre jeu cette semaine pour gagner vos places pour le concert de la Star Academy, vous avez été tiré au sort et vous avez gagné 2 places pour ce concert. Nous vous avons contacté par mail pour vous informer de la procédure d'accès au concert. Merci de vérifier votre boite mail et de nous confirmer en retour par mail de la bonne réception de ce mail. Merci d'avoir joué avec nous et bonne journée.",
+    "Feytiat Basket 87": "Bonjour c'est Flash FM. Suite à votre participation à notre jeu cette semaine pour gagner vos places pour le match Feytiat Basket 87 / USO Mondeville, vous avez été tiré au sort et vous avez gagné 2 places pour ce match. Nous vous avons adressé à l'instant vos places par mail. Merci de vérifier votre boite mail et de nous confirmer en retour par mail la bonne réception de vos places. Merci d'avoir joué avec nous et bonne journée.",
+    "Panazol Feytiat Basket": "Bonjour c'est Flash FM, vous avez été tiré au sort pour notre jeu Panazol Feytiat Basket / Basket Ossunois (match de ce soir à 20h00) et nous vous avons adressé vos places par mail. Nous vous contactons par SMS car vous n'avez toujours pas validé la bonne réception de vos places. Merci de vérifier votre boite mail, éventuellement vos spams, et de nous confirmer par retour de mail la bonne réception. Merci et bonne journée.",
+    "Entente Sportive Guéretoise": "Bonjour c'est Flash FM, vous avez été tiré au sort pour notre jeu Entente Sportive Guéretoise / Gouzon (match de ce soir à 19h00) et nous vous avons informé par mail. Merci de vérifier votre boite mail, éventuellement vos spams, et de nous confirmer par retour de mail la bonne réception.",
+    "ROC ASSJ": "Bonjour c'est Flash FM, vous avez été tiré au sort pour notre jeu Panthères de Feu (ROC ASSJ HB 87) / Bordes (match de ce soir à 20h15) et nous vous avons adressé vos places par mail. Merci de vérifier votre boite mail, éventuellement vos spams, et de nous confirmer par retour de mail la bonne réception.",
+    "AS Panazol": "Bonjour c'est Flash FM, vous avez été tiré au sort pour notre jeu concernant le match de foot de l'AS Panazol / Les Sables Vendée Football de demain dimanche et nous vous avons informé par mail. Merci de vérifier votre boite mail et de nous confirmer en retour par mail la bonne réception de ce mail. Merci d'avoir joué avec nous et bonne journée.",
+    "CA Brive": "Bonjour c'est Flash FM, vous avez été tiré au sort pour notre jeu concernant le match de rugby du CA Brive / Aurillac (match ce soir à 19h30) et nous vous avons adressé vos places par mail. Merci de vérifier votre boite mail, éventuellement vos spams, et de nous confirmer par retour de mail la bonne réception. Félicitations, merci de votre fidélité à Flash FM et bon match !",
+    "Futuroscope": "Bonjour c'est Flash FM, vous avez gagné 2 places pour le Futuroscope avec notre radio et nous vous avons adressé un mail avec vos places il y a plusieurs jours maintenant. Nous vous contactons par SMS car vous n'avez toujours pas validé la bonne réception de ce mail et de vos places. Merci de vérifier votre boite mail, éventuellement vos spams, et de nous confirmer par retour de mail la bonne réception.",
+    "LABC": "Bonjour c'est Flash FM. Suite à votre participation à notre jeu cette semaine pour gagner vos places pour le match LABC / AS Saint Delphin, vous avez été tiré au sort et vous avez gagné 2 places pour ce match. Nous vous avons adressé à l'instant vos places par mail. Merci de vérifier votre boite mail et de nous confirmer en retour par mail la bonne réception de vos places. Merci d'avoir joué avec nous et bonne journée."
+}
+
+
+def load_sms_templates():
+    if os.path.exists(SMS_TEMPLATES_FILE):
+        try:
+            with open(SMS_TEMPLATES_FILE, 'r', encoding='utf-8') as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return dict(DEFAULT_SMS_TEMPLATES)
+
+
+def save_sms_templates(templates):
+    with open(SMS_TEMPLATES_FILE, 'w', encoding='utf-8') as f:
+        json.dump(templates, f, ensure_ascii=False, indent=2)
 
 
 def parse_date(s):
@@ -1184,15 +1230,212 @@ class TemplateEditor(tk.Toplevel):
 
 
 # ══════════════════════════════════════════════════════════
+#  Mixin : envoi SMS via Messages macOS
+# ══════════════════════════════════════════════════════════
+
+class SmsMixin:
+    """Mixin adding SMS section to any Flash FM app class."""
+
+    def _init_sms(self):
+        self._sms_templates = load_sms_templates()
+
+    def _build_step_sms(self, step_num="⑨", color="#2E7D32"):
+        f = self._section("Envoi SMS aux gagnants", step_num, color=color)
+        tk.Label(f,
+                 text="ℹ  Envoie un SMS à chaque gagnant via l'application Messages de votre Mac. "
+                      "Sélectionnez un modèle, modifiez-le si besoin, puis cliquez sur Envoyer.",
+                 bg=C_WHITE, fg="#666", font=("", 9),
+                 wraplength=640, justify=tk.LEFT).pack(anchor="w", pady=(0, 8))
+
+        tpl_row = tk.Frame(f, bg=C_WHITE)
+        tpl_row.pack(fill=tk.X, pady=(0, 6))
+        tk.Label(tpl_row, text="Modèle :", bg=C_WHITE,
+                 font=("", 10)).pack(side=tk.LEFT)
+        self._sms_tpl_var   = tk.StringVar()
+        self._sms_tpl_combo = ttk.Combobox(tpl_row, textvariable=self._sms_tpl_var,
+                                            width=26, state="readonly")
+        self._sms_tpl_combo.pack(side=tk.LEFT, padx=8)
+        self._sms_tpl_combo.bind("<<ComboboxSelected>>", self._on_sms_tpl_select)
+        ColorButton(tpl_row, text="➕ Ajouter",   command=self._sms_add_template,
+                    bg="#4CAF50", font_size=9).pack(side=tk.LEFT, padx=2)
+        ColorButton(tpl_row, text="✏ Renommer",  command=self._sms_edit_template,
+                    bg="#2196F3", font_size=9).pack(side=tk.LEFT, padx=2)
+        ColorButton(tpl_row, text="🗑 Supprimer", command=self._sms_del_template,
+                    bg="#F44336", font_size=9).pack(side=tk.LEFT, padx=2)
+
+        tk.Label(f, text="Message à envoyer (modifiable avant envoi) :",
+                 bg=C_WHITE, font=("", 9), fg="#444").pack(anchor="w", pady=(4, 2))
+        self._sms_text = tk.Text(f, height=6, font=("", 10), wrap=tk.WORD,
+                                  relief=tk.SOLID, bd=1)
+        self._sms_text.pack(fill=tk.X, pady=(0, 8))
+
+        send_row = tk.Frame(f, bg=C_WHITE)
+        send_row.pack(fill=tk.X)
+        ColorButton(send_row, text="📱  ENVOYER LES SMS",
+                    command=self._do_send_sms, bg="#2E7D32",
+                    font_size=12).pack(side=tk.LEFT)
+        tk.Label(send_row, text="  Délai entre envois :",
+                 bg=C_WHITE, font=("", 9)).pack(side=tk.LEFT, padx=(16, 4))
+        self._sms_delay = tk.IntVar(value=4)
+        ttk.Spinbox(send_row, from_=2, to=15, textvariable=self._sms_delay,
+                    width=4, font=("", 9)).pack(side=tk.LEFT)
+        tk.Label(send_row, text="secondes", bg=C_WHITE,
+                 font=("", 9)).pack(side=tk.LEFT, padx=4)
+
+        self.lbl_sms = tk.Label(f, text="", bg=C_WHITE, fg=C_GREEN, font=("", 10))
+        self.lbl_sms.pack(anchor="w", pady=(8, 0))
+
+        self._refresh_sms_combo()
+
+    def _refresh_sms_combo(self):
+        keys = list(self._sms_templates.keys())
+        self._sms_tpl_combo['values'] = keys
+        if keys and not self._sms_tpl_var.get():
+            self._sms_tpl_var.set(keys[0])
+            self._on_sms_tpl_select()
+
+    def _on_sms_tpl_select(self, event=None):
+        name = self._sms_tpl_var.get()
+        if name in self._sms_templates:
+            self._sms_text.delete("1.0", tk.END)
+            self._sms_text.insert("1.0", self._sms_templates[name])
+
+    def _sms_add_template(self):
+        name = simpledialog.askstring("Nouveau modèle", "Nom du modèle :", parent=self)
+        if not name:
+            return
+        name = name.strip()
+        if name in self._sms_templates:
+            messagebox.showwarning("Doublon",
+                f"Un modèle « {name} » existe déjà.", parent=self)
+            return
+        self._sms_templates[name] = ""
+        save_sms_templates(self._sms_templates)
+        self._sms_tpl_var.set(name)
+        self._refresh_sms_combo()
+        self._sms_text.delete("1.0", tk.END)
+        self._sms_text.focus_set()
+
+    def _sms_edit_template(self):
+        name = self._sms_tpl_var.get()
+        if not name:
+            messagebox.showwarning("Modèle",
+                "Sélectionnez d'abord un modèle.", parent=self)
+            return
+        new_name = simpledialog.askstring("Renommer le modèle",
+                                           "Nouveau nom :", initialvalue=name, parent=self)
+        if not new_name or new_name.strip() == name:
+            return
+        new_name = new_name.strip()
+        txt = self._sms_templates.pop(name)
+        self._sms_templates[new_name] = txt
+        save_sms_templates(self._sms_templates)
+        self._sms_tpl_var.set(new_name)
+        self._refresh_sms_combo()
+
+    def _sms_del_template(self):
+        name = self._sms_tpl_var.get()
+        if not name:
+            return
+        if not messagebox.askyesno("Supprimer le modèle",
+                f"Supprimer le modèle « {name} » ?", parent=self):
+            return
+        del self._sms_templates[name]
+        save_sms_templates(self._sms_templates)
+        self._sms_tpl_var.set("")
+        self._refresh_sms_combo()
+        self._sms_text.delete("1.0", tk.END)
+
+    def _do_send_sms(self):
+        if not self.winners:
+            messagebox.showwarning("Tirage",
+                "Effectuez d'abord le tirage au sort.", parent=self)
+            return
+        message = self._sms_text.get("1.0", tk.END).strip()
+        if not message:
+            messagebox.showwarning("Message",
+                "Rédigez ou sélectionnez un message.", parent=self)
+            return
+
+        phones, missing = [], []
+        for w in self.winners:
+            intl = to_international_phone(w.get('phone', ''))
+            if intl:
+                phones.append(intl)
+            else:
+                missing.append(f"{w['prenom']} {w['nom']}")
+
+        if missing:
+            if not messagebox.askyesno("Numéros manquants",
+                    f"Numéro invalide ou manquant pour : {', '.join(missing)}.\n"
+                    f"Continuer avec les {len(phones)} numéro(s) valide(s) ?",
+                    parent=self):
+                return
+        if not phones:
+            messagebox.showerror("Aucun numéro",
+                "Aucun numéro de téléphone valide trouvé.", parent=self)
+            return
+
+        delay       = self._sms_delay.get()
+        phones_str  = ', '.join(f'"{p}"' for p in phones)
+        escaped_msg = message.replace('\\', '\\\\').replace('"', '\\"')
+        script = (
+            f'set messageTexte to "{escaped_msg}"\n'
+            f'set listeNumeros to {{{phones_str}}}\n'
+            '\ntell application "Messages"\n'
+            '\tset serviceSMS to 1st account whose service type = SMS\n'
+            '\trepeat with chaqueNumero in listeNumeros\n'
+            '\t\tset destinataire to participant chaqueNumero of serviceSMS\n'
+            '\t\tsend messageTexte to destinataire\n'
+            f'\t\tdelay {delay}\n'
+            '\tend repeat\n'
+            'end tell\n'
+            f'display notification "{len(phones)} SMS envoyé(s) !" '
+            'with title "Flash FM - Envoi terminé"\n'
+        )
+
+        self.lbl_sms.config(text=f"⏳  Envoi de {len(phones)} SMS…", fg=C_GRAY)
+        self.update()
+
+        def run():
+            try:
+                result = subprocess.run(
+                    ['osascript', '-e', script],
+                    capture_output=True, text=True, timeout=300)
+                if result.returncode == 0:
+                    self.after(0, lambda: self.lbl_sms.config(
+                        text=f"✓  {len(phones)} SMS envoyé(s) avec succès", fg=C_GREEN))
+                    self.after(0, lambda: self._log(
+                        f"SMS : {len(phones)} envoi(s) OK"))
+                else:
+                    err = (result.stderr or result.stdout or "Erreur inconnue").strip()
+                    self.after(0, lambda: self.lbl_sms.config(
+                        text="✗  Erreur AppleScript", fg=C_RED))
+                    self.after(0, lambda err=err: messagebox.showerror(
+                        "Erreur SMS", err, parent=self))
+            except subprocess.TimeoutExpired:
+                self.after(0, lambda: self.lbl_sms.config(
+                    text="✗  Timeout (> 5 min)", fg=C_RED))
+            except FileNotFoundError:
+                self.after(0, lambda: self.lbl_sms.config(
+                    text="✗  osascript introuvable (macOS requis)", fg=C_RED))
+            except Exception as e:
+                err = str(e)
+                self.after(0, lambda: self.lbl_sms.config(text=f"✗  {err}", fg=C_RED))
+
+        threading.Thread(target=run, daemon=True).start()
+
+
+# ══════════════════════════════════════════════════════════
 #  Application principale
 # ══════════════════════════════════════════════════════════
 
-class FlashFMApp(tk.Tk):
+class FlashFMApp(SmsMixin, tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("Flash FM – Gestionnaire de Jeux Concours")
-        self.geometry("800x1020")
-        self.minsize(700, 800)
+        self.geometry("1200x820")
+        self.minsize(900, 700)
         self.configure(bg=C_LIGHT)
 
         self.templates      = load_templates()
@@ -1209,6 +1452,7 @@ class FlashFMApp(tk.Tk):
         # d'envoi puissent y accéder sans risque d'AttributeError
         self._club_cc_prenom = [tk.StringVar(), tk.StringVar()]
         self._club_cc_email  = [tk.StringVar(), tk.StringVar()]
+        self._init_sms()
 
         self._build_header()
         self._build_scroll_area()
@@ -1245,6 +1489,13 @@ class FlashFMApp(tk.Tk):
         self._win_id = self._canvas.create_window(
             (0, 0), window=self._inner, anchor="nw")
 
+        self._cols_frame = tk.Frame(self._inner, bg=C_LIGHT)
+        self._cols_frame.pack(fill=tk.BOTH, expand=True)
+        self._left_col  = tk.Frame(self._cols_frame, bg=C_LIGHT)
+        self._right_col = tk.Frame(self._cols_frame, bg=C_LIGHT)
+        self._left_col.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, anchor="n")
+        self._right_col.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, anchor="n")
+
         self._inner.bind("<Configure>", self._on_inner_cfg)
         self._canvas.bind("<Configure>", self._on_canvas_cfg)
         self._canvas.bind_all("<MouseWheel>",
@@ -1261,7 +1512,8 @@ class FlashFMApp(tk.Tk):
 
     # ── Helpers UI ────────────────────────────────────────
     def _section(self, title, number, color=C_RED):
-        outer = tk.Frame(self._inner, bg=C_LIGHT)
+        parent = getattr(self, '_current_col', self._inner)
+        outer = tk.Frame(parent, bg=C_LIGHT)
         outer.pack(fill=tk.X, padx=18, pady=(12, 2))
         hdr = tk.Frame(outer, bg=color)
         hdr.pack(fill=tk.X)
@@ -1280,13 +1532,17 @@ class FlashFMApp(tk.Tk):
 
     # ── Construction des étapes ───────────────────────────
     def _build_steps(self):
+        self._current_col = self._left_col
         self._build_step1()
         self._build_step2()
         self._build_step3()
         self._build_step4()
+        self._current_col = self._right_col
         self._build_step5()
         self._build_step6()
         self._build_step7()
+        self._build_step_sms("⑧")
+        del self._current_col
         self._build_log()
 
     # ① Paramètres du jeu
@@ -2806,14 +3062,14 @@ def sports_draw_with_checks(participants, n, creds_path, ws_name,
 #  Application E-Billets Clubs Sportifs
 # ══════════════════════════════════════════════════════════
 
-class SportsApp(tk.Toplevel):
+class SportsApp(SmsMixin, tk.Toplevel):
     C_SPORT = "#1A4B8C"
 
     def __init__(self, parent):
         super().__init__(parent)
         self.title("Flash FM – E-Billets Clubs Sportifs")
-        self.geometry("840x1020")
-        self.minsize(700, 780)
+        self.geometry("1200x900")
+        self.minsize(900, 700)
         self.configure(bg=C_LIGHT)
         self.resizable(True, True)
 
@@ -2833,6 +3089,7 @@ class SportsApp(tk.Toplevel):
         self.v_dbx_secret  = tk.StringVar(value=cfg.get('dropbox_app_secret', ''))
         self.v_dbx_refresh = tk.StringVar(value=cfg.get('dropbox_refresh_token', ''))
         self.root_dir    = cfg.get('billets_root', DEFAULT_ROOT)
+        self._init_sms()
 
         self._build_header()
         self._build_scroll_area()
@@ -2857,6 +3114,12 @@ class SportsApp(tk.Toplevel):
         canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self._inner = tk.Frame(canvas, bg=C_LIGHT)
         win_id = canvas.create_window((0, 0), window=self._inner, anchor="nw")
+        self._cols_frame = tk.Frame(self._inner, bg=C_LIGHT)
+        self._cols_frame.pack(fill=tk.BOTH, expand=True)
+        self._left_col  = tk.Frame(self._cols_frame, bg=C_LIGHT)
+        self._right_col = tk.Frame(self._cols_frame, bg=C_LIGHT)
+        self._left_col.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, anchor="n")
+        self._right_col.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, anchor="n")
         self._inner.bind("<Configure>",
             lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
         canvas.bind("<Configure>",
@@ -2866,10 +3129,11 @@ class SportsApp(tk.Toplevel):
         self._build_steps()
         tk.Frame(self._inner, bg=C_LIGHT, height=24).pack()
 
-    def _section(self, title, number):
-        outer = tk.Frame(self._inner, bg=C_LIGHT)
+    def _section(self, title, number, color=None):
+        parent = getattr(self, '_current_col', self._inner)
+        outer = tk.Frame(parent, bg=C_LIGHT)
         outer.pack(fill=tk.X, padx=18, pady=(10, 2))
-        hdr = tk.Frame(outer, bg=self.C_SPORT)
+        hdr = tk.Frame(outer, bg=color or self.C_SPORT)
         hdr.pack(fill=tk.X)
         tk.Label(hdr, text=f"   {number}   {title}", bg=self.C_SPORT,
                  fg=C_WHITE, font=("", 11, "bold"), anchor="w",
@@ -2888,14 +3152,18 @@ class SportsApp(tk.Toplevel):
         self.log_widget.config(state=tk.DISABLED)
 
     def _build_steps(self):
+        self._current_col = self._left_col
         self._build_step1()
         self._build_step2()
         self._build_step3()
         self._build_step4()
+        self._current_col = self._right_col
         self._build_step5()
         self._build_step6()
         self._build_step7()
         self._build_step8()
+        self._build_step_sms("⑨")
+        del self._current_col
         self._build_log()
 
     # ① Paramètres du match
@@ -4114,14 +4382,14 @@ def spectacle_export_to_sheet(creds_path, tab_name, winners, game_info, winner_u
 #  SpectacleApp – E-Billets Spectacle
 # ══════════════════════════════════════════════════════════
 
-class SpectacleApp(tk.Toplevel):
+class SpectacleApp(SmsMixin, tk.Toplevel):
     C_SPECTACLE = "#7B1FA2"  # violet
 
     def __init__(self, parent):
         super().__init__(parent)
         self.title("Flash FM – E-Billets Spectacle")
-        self.geometry("840x1060")
-        self.minsize(700, 800)
+        self.geometry("1200x900")
+        self.minsize(900, 700)
         self.configure(bg=C_LIGHT)
         self.resizable(True, True)
 
@@ -4140,6 +4408,7 @@ class SpectacleApp(tk.Toplevel):
         self.v_dbx_secret  = tk.StringVar(value=cfg.get('dropbox_app_secret', ''))
         self.v_dbx_refresh = tk.StringVar(value=cfg.get('dropbox_refresh_token', ''))
         self.root_dir     = cfg.get('billets_root', DEFAULT_ROOT)
+        self._init_sms()
 
         self._build_header()
         self._build_scroll_area()
@@ -4162,6 +4431,12 @@ class SpectacleApp(tk.Toplevel):
         canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self._inner = tk.Frame(canvas, bg=C_LIGHT)
         win_id = canvas.create_window((0, 0), window=self._inner, anchor="nw")
+        self._cols_frame = tk.Frame(self._inner, bg=C_LIGHT)
+        self._cols_frame.pack(fill=tk.BOTH, expand=True)
+        self._left_col  = tk.Frame(self._cols_frame, bg=C_LIGHT)
+        self._right_col = tk.Frame(self._cols_frame, bg=C_LIGHT)
+        self._left_col.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, anchor="n")
+        self._right_col.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, anchor="n")
         self._inner.bind("<Configure>",
             lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
         canvas.bind("<Configure>",
@@ -4171,10 +4446,11 @@ class SpectacleApp(tk.Toplevel):
         self._build_steps()
         tk.Frame(self._inner, bg=C_LIGHT, height=24).pack()
 
-    def _section(self, title, number):
-        outer = tk.Frame(self._inner, bg=C_LIGHT)
+    def _section(self, title, number, color=None):
+        parent = getattr(self, '_current_col', self._inner)
+        outer = tk.Frame(parent, bg=C_LIGHT)
         outer.pack(fill=tk.X, padx=18, pady=(10, 2))
-        hdr = tk.Frame(outer, bg=self.C_SPECTACLE)
+        hdr = tk.Frame(outer, bg=color or self.C_SPECTACLE)
         hdr.pack(fill=tk.X)
         tk.Label(hdr, text=f"   {number}   {title}", bg=self.C_SPECTACLE,
                  fg=C_WHITE, font=("", 11, "bold"), anchor="w",
@@ -4193,14 +4469,18 @@ class SpectacleApp(tk.Toplevel):
         self.log_widget.config(state=tk.DISABLED)
 
     def _build_steps(self):
+        self._current_col = self._left_col
         self._build_step1()
         self._build_step2()
         self._build_step3()
         self._build_step4()
+        self._current_col = self._right_col
         self._build_step5()
         self._build_step6()
         self._build_step7()
         self._build_step8()
+        self._build_step_sms("⑨")
+        del self._current_col
         self._build_log()
 
     # ① Paramètres du spectacle
