@@ -133,6 +133,37 @@ def save_sms_templates(templates):
         json.dump(templates, f, ensure_ascii=False, indent=2)
 
 
+# ─── Cache tirage (permet de recharger les gagnants après redémarrage) ────────
+
+DRAW_CACHE_JEUX      = os.path.join(BASE_DIR, 'last_draw_jeux.json')
+DRAW_CACHE_SPORTS    = os.path.join(BASE_DIR, 'last_draw_sports.json')
+DRAW_CACHE_SPECTACLE = os.path.join(BASE_DIR, 'last_draw_spectacle.json')
+
+
+def save_draw_cache(path, winners, winner_urls, nom_jeu):
+    try:
+        data = {
+            "nom_jeu":     nom_jeu,
+            "exported_at": datetime.now().isoformat(),
+            "winners":     winners,
+            "winner_urls": winner_urls or {},
+        }
+        with open(path, 'w', encoding='utf-8') as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+
+
+def load_draw_cache(path):
+    if not os.path.exists(path):
+        return None
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            return json.load(f)
+    except Exception:
+        return None
+
+
 def parse_date(s):
     """Tente de parser une date en plusieurs formats ; retourne None si échec."""
     s = s.strip()
@@ -1431,6 +1462,8 @@ class SmsMixin:
 # ══════════════════════════════════════════════════════════
 
 class FlashFMApp(SmsMixin, tk.Tk):
+    DRAW_CACHE = DRAW_CACHE_JEUX
+
     def __init__(self):
         super().__init__()
         self.title("Flash FM – Gestionnaire de Jeux Concours")
@@ -1707,6 +1740,9 @@ class FlashFMApp(SmsMixin, tk.Tk):
         self.btn_reset_draw = self._btn(draw_btn_row, "🗑  Réinitialiser",
                                          self._reset_draw, color="#888", font_size=10)
         self.btn_reset_draw.pack(side=tk.LEFT, padx=(12, 0), pady=(0, 12))
+        self._btn(draw_btn_row, "📂  Recharger",
+                  self._reload_draw, color="#5D4037", font_size=10).pack(
+                  side=tk.LEFT, padx=(8, 0), pady=(0, 12))
 
         # Label statut session
         self.lbl_session = tk.Label(f, text="Session : 0 gagnant(s)",
@@ -1891,6 +1927,35 @@ class FlashFMApp(SmsMixin, tk.Tk):
         self._log(f"Complément : +{len(new_winners)} gagnant(s), "
                   f"total {len(self.winners)} (en attente d'export).")
 
+    def _reload_draw(self):
+        """Recharge les gagnants du dernier tirage exporté depuis le cache local."""
+        data = load_draw_cache(self.DRAW_CACHE)
+        if not data or not data.get('winners'):
+            messagebox.showinfo("Aucun cache",
+                "Aucun tirage précédent trouvé.\n"
+                "Le cache est créé automatiquement après chaque export Google Sheets.",
+                parent=self)
+            return
+        nom  = data.get('nom_jeu', '?')
+        n    = len(data['winners'])
+        dt   = data.get('exported_at', '')[:16].replace('T', ' ')
+        if not messagebox.askyesno("Recharger le tirage",
+                f"Recharger le tirage de :\n« {nom} »\n"
+                f"({n} gagnant(s) exporté(s) le {dt})\n\n"
+                f"Les gagnants actuels seront remplacés.", parent=self):
+            return
+        self.winners     = data['winners']
+        self.winner_urls = data.get('winner_urls', {})
+        self._drawn_phones = {normalize_phone(w.get('phone', ''))
+                               for w in self.winners
+                               if normalize_phone(w.get('phone', ''))}
+        self._drawn_noms   = {normalize(w['nom']) for w in self.winners}
+        self._update_winners_tree(self.winners)
+        self._update_session_label()
+        self.lbl_draw.config(
+            text=f"✓  {n} gagnant(s) rechargés (exporté le {dt})", fg=C_GREEN)
+        self._log(f"Cache rechargé : {n} gagnant(s) pour « {nom} ».")
+
     def _reset_draw(self):
         """Réinitialise la session de tirage (efface tous les gagnants)."""
         if self.winners:
@@ -2066,6 +2131,8 @@ class FlashFMApp(SmsMixin, tk.Tk):
                 self.after(0, lambda: self._log(
                     f"✓  {len(winners_to_reg)} gagnant(s) enregistré(s) dans "
                     f"« liste des gagnants »."))
+                save_draw_cache(self.DRAW_CACHE, winners_to_reg,
+                                self.winner_urls, nom_jeu_export)
 
             except Exception as e:
                 err = str(e)
@@ -3065,7 +3132,8 @@ def sports_draw_with_checks(participants, n, creds_path, ws_name,
 # ══════════════════════════════════════════════════════════
 
 class SportsApp(SmsMixin, tk.Toplevel):
-    C_SPORT = "#1A4B8C"
+    C_SPORT    = "#1A4B8C"
+    DRAW_CACHE = DRAW_CACHE_SPORTS
 
     def __init__(self, parent):
         super().__init__(parent)
@@ -3744,6 +3812,9 @@ class SportsApp(SmsMixin, tk.Toplevel):
         ColorButton(btn_row, text="🗑  Réinitialiser",
                     command=self._reset_draw,
                     bg="#999", font_size=10).pack(side=tk.LEFT, padx=(12, 0), pady=(0, 12))
+        ColorButton(btn_row, text="📂  Recharger",
+                    command=self._reload_draw,
+                    bg="#5D4037", font_size=10).pack(side=tk.LEFT, padx=(8, 0), pady=(0, 12))
 
         self.lbl_session = tk.Label(f, text="Session : 0 gagnant(s)",
                                      bg=C_WHITE, fg="#888", font=("", 9))
@@ -3885,6 +3956,34 @@ class SportsApp(SmsMixin, tk.Toplevel):
             fg=C_GREEN)
         self._log(f"Complément : +{len(new_winners)} gagnant(s), "
                   f"total {len(self.winners)} (en attente d'export).")
+
+    def _reload_draw(self):
+        data = load_draw_cache(self.DRAW_CACHE)
+        if not data or not data.get('winners'):
+            messagebox.showinfo("Aucun cache",
+                "Aucun tirage précédent trouvé.\n"
+                "Le cache est créé automatiquement après chaque export Google Sheets.",
+                parent=self)
+            return
+        nom = data.get('nom_jeu', '?')
+        n   = len(data['winners'])
+        dt  = data.get('exported_at', '')[:16].replace('T', ' ')
+        if not messagebox.askyesno("Recharger le tirage",
+                f"Recharger le tirage de :\n« {nom} »\n"
+                f"({n} gagnant(s) exporté(s) le {dt})\n\n"
+                f"Les gagnants actuels seront remplacés.", parent=self):
+            return
+        self.winners     = data['winners']
+        self.winner_urls = data.get('winner_urls', {})
+        self._drawn_phones = {normalize_phone(w.get('phone', ''))
+                               for w in self.winners
+                               if normalize_phone(w.get('phone', ''))}
+        self._drawn_noms   = {normalize(w['nom']) for w in self.winners}
+        self._update_tree()
+        self._update_session_label()
+        self.lbl_draw.config(
+            text=f"✓  {n} gagnant(s) rechargés (exporté le {dt})", fg=C_GREEN)
+        self._log(f"Cache rechargé : {n} gagnant(s) pour « {nom} ».")
 
     def _reset_draw(self):
         if self.winners:
@@ -4079,6 +4178,8 @@ class SportsApp(SmsMixin, tk.Toplevel):
                     except Exception as ex:
                         self.after(0, lambda err=str(ex): self._log(
                             f"⚠  Historique : {err}"))
+                save_draw_cache(self.DRAW_CACHE, self.winners,
+                                self.winner_urls, nom_jeu_export)
                 self.after(0, lambda: self.lbl_sheets.config(
                     text=f"✓  Tableau ajouté dans « {tab} » à partir de la ligne {row}",
                     fg=C_GREEN))
@@ -4388,6 +4489,7 @@ def spectacle_export_to_sheet(creds_path, tab_name, winners, game_info, winner_u
 
 class SpectacleApp(SmsMixin, tk.Toplevel):
     C_SPECTACLE = "#7B1FA2"  # violet
+    DRAW_CACHE  = DRAW_CACHE_SPECTACLE
 
     def __init__(self, parent):
         super().__init__(parent)
@@ -4994,6 +5096,9 @@ class SpectacleApp(SmsMixin, tk.Toplevel):
         ColorButton(btn_row, text="🗑  Réinitialiser",
                     command=self._reset_draw,
                     bg="#999", font_size=10).pack(side=tk.LEFT, padx=(12, 0), pady=(0, 12))
+        ColorButton(btn_row, text="📂 Recharger",
+                    command=self._reload_draw,
+                    bg="#5D4037", font_size=10).pack(side=tk.LEFT, padx=(8, 0), pady=(0, 12))
 
         self.lbl_session = tk.Label(f, text="Session : 0 gagnant(s)",
                                      bg=C_WHITE, fg="#888", font=("", 9))
@@ -5125,6 +5230,38 @@ class SpectacleApp(SmsMixin, tk.Toplevel):
             fg=C_GREEN)
         self._log(f"Complément : +{len(new_winners)} gagnant(s), "
                   f"total {len(self.winners)} (en attente d'export).")
+
+    def _reload_draw(self):
+        data = load_draw_cache(self.DRAW_CACHE)
+        if not data or not data.get('winners'):
+            messagebox.showinfo("Aucun cache",
+                "Aucun tirage précédent trouvé.\n"
+                "Le cache est créé automatiquement après chaque export Google Sheets.",
+                parent=self)
+            return
+        nom = data.get('nom_jeu', '?')
+        n   = len(data['winners'])
+        dt  = data.get('exported_at', '')[:16].replace('T', ' ')
+        if not messagebox.askyesno("Recharger le tirage",
+                f"Recharger le tirage de :\n« {nom} »\n"
+                f"({n} gagnant(s) exporté(s) le {dt})\n\n"
+                f"Les gagnants actuels seront remplacés.", parent=self):
+            return
+        self.winners     = data['winners']
+        self.winner_urls = data.get('winner_urls', {})
+        self._drawn_phones = {normalize_phone(w.get('phone', ''))
+                               for w in self.winners
+                               if normalize_phone(w.get('phone', ''))}
+        self._drawn_noms   = {normalize(w['nom']) for w in self.winners}
+        self.tree.delete(*self.tree.get_children())
+        for w in self.winners:
+            self.tree.insert("", tk.END, values=(
+                w.get('nom',''), w.get('prenom',''), w.get('ville',''),
+                w.get('email',''), w.get('phone','')))
+        self._update_session_label()
+        self.lbl_draw.config(
+            text=f"✓  {n} gagnant(s) rechargés (exporté le {dt})", fg=C_GREEN)
+        self._log(f"Cache rechargé : {n} gagnant(s) pour « {nom} ».")
 
     def _reset_draw(self):
         if self.winners:
@@ -5302,6 +5439,8 @@ class SpectacleApp(SmsMixin, tk.Toplevel):
                     except Exception as ex:
                         self.after(0, lambda err=str(ex): self._log(
                             f"⚠  Historique : {err}"))
+                save_draw_cache(self.DRAW_CACHE, self.winners,
+                                self.winner_urls, nom_jeu_export)
                 self.after(0, lambda: self.lbl_export.config(
                     text=f"✓  Onglet « {tab_name} » créé.", fg=C_GREEN))
                 self.after(0, lambda: self._log(f"Export Sheets OK → {url}"))
