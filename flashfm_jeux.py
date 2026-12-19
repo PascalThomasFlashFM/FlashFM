@@ -4136,14 +4136,12 @@ class SportsApp(SmsMixin, tk.Toplevel):
                       "à la suite des tableaux existants.",
                  bg=C_WHITE, fg="#666", font=("", 9),
                  wraplength=680, justify=tk.LEFT).pack(anchor="w", pady=(0, 10))
-        btn_row7 = tk.Frame(f, bg=C_WHITE)
-        btn_row7.pack(anchor="w", pady=(0, 6))
-        ColorButton(btn_row7, text="📊   EXPORTER VERS GOOGLE SHEETS",
+        ColorButton(f, text="📊   EXPORTER VERS GOOGLE SHEETS",
                     command=self._do_export_sheet,
-                    bg="#1A6B35", font_size=11).pack(side=tk.LEFT, padx=(0, 10))
-        ColorButton(btn_row7, text="📥 Charger depuis Sheets",
+                    bg="#1A6B35", font_size=11).pack(anchor="w", pady=(0, 6))
+        ColorButton(f, text="📥 Charger depuis Sheets",
                     command=self._import_from_sheet,
-                    bg="#5D4037", font_size=10).pack(side=tk.LEFT)
+                    bg="#5D4037", font_size=10).pack(anchor="w", pady=(0, 6))
         self.lbl_sheets = tk.Label(f, text="", bg=C_WHITE,
                                     fg=C_GREEN, font=("", 10))
         self.lbl_sheets.pack(anchor="w")
@@ -5472,14 +5470,12 @@ class SpectacleApp(SmsMixin, tk.Toplevel):
                       "L'onglet « liste des gagnants » a déjà été mis à jour lors du tirage.",
                  bg=C_WHITE, fg="#666", font=("", 9),
                  wraplength=680, justify=tk.LEFT).pack(anchor="w", pady=(0, 10))
-        btn_row7 = tk.Frame(f, bg=C_WHITE)
-        btn_row7.pack(anchor="w")
-        ColorButton(btn_row7, text="📊   EXPORTER VERS GOOGLE SHEETS",
+        ColorButton(f, text="📊   EXPORTER VERS GOOGLE SHEETS",
                     command=self._do_export_sheet,
-                    bg=self.C_SPECTACLE, font_size=11).pack(side=tk.LEFT, padx=(0, 10))
-        ColorButton(btn_row7, text="📥 Charger depuis Sheets",
+                    bg=self.C_SPECTACLE, font_size=11).pack(anchor="w", pady=(0, 6))
+        ColorButton(f, text="📥 Charger depuis Sheets",
                     command=self._import_from_sheet,
-                    bg="#5D4037", font_size=10).pack(side=tk.LEFT)
+                    bg="#5D4037", font_size=10).pack(anchor="w", pady=(0, 6))
         self.lbl_export = tk.Label(f, text="", bg=C_WHITE, font=("", 10))
         self.lbl_export.pack(anchor="w", pady=(6, 0))
 
