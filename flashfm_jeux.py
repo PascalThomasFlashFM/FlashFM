@@ -2154,11 +2154,13 @@ class FlashFMApp(SmsMixin, tk.Tk):
                                        state="readonly", width=36, font=("", 10))
         self.tpl_combo.pack(side=tk.LEFT, padx=8)
         self._refresh_templates()
-        self._btn(row, "＋ Nouveau",   self._tpl_new,
+        tpl_btns = tk.Frame(f, bg=C_WHITE)
+        tpl_btns.pack(fill=tk.X, pady=(4, 0))
+        self._btn(tpl_btns, "＋ Nouveau",   self._tpl_new,
                   color="#444", font_size=9).pack(side=tk.LEFT, padx=2)
-        self._btn(row, "✏  Modifier",  self._tpl_edit,
+        self._btn(tpl_btns, "✏  Modifier",  self._tpl_edit,
                   color="#444", font_size=9).pack(side=tk.LEFT, padx=2)
-        self._btn(row, "🗑  Supprimer", self._tpl_del,
+        self._btn(tpl_btns, "🗑  Supprimer", self._tpl_del,
                   color=C_RED,  font_size=9).pack(side=tk.LEFT, padx=2)
 
     def _refresh_templates(self):
@@ -4274,12 +4276,14 @@ class SportsApp(SmsMixin, tk.Toplevel):
         self.tpl_combo = ttk.Combobox(tpl_row, textvariable=self.tpl_var,
                                        state="readonly", width=28, font=("", 10))
         self.tpl_combo.pack(side=tk.LEFT, padx=8)
+        self._refresh_templates()
+        tpl_btns = tk.Frame(f, bg=C_WHITE)
+        tpl_btns.pack(fill=tk.X, pady=(4, 0))
         for txt, cmd in [("＋ Nouveau", self._tpl_new),
                           ("✏  Modifier", self._tpl_edit),
                           ("🗑  Supprimer", self._tpl_del)]:
-            ColorButton(tpl_row, text=txt, command=cmd,
+            ColorButton(tpl_btns, text=txt, command=cmd,
                         bg="#444", font_size=9, padx=10, pady=5).pack(side=tk.LEFT, padx=3)
-        self._refresh_templates()
         tk.Label(f,
                  text="Variable supplémentaire disponible : {lien_dropbox}",
                  bg=C_WHITE, fg=C_GRAY, font=("", 9)).pack(anchor="w", pady=(4, 10))
